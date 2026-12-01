@@ -70,11 +70,11 @@ const E = createEngine({
         if (tr && tr.present && tr.cx != null) lat = (tr.x - tr.cx) / Math.max(0.05, tr.swFrac * 1.25);
         p.arms = matchPose('arriba', features(E, i)) ? p.arms + dt : 0;
         if (p.arms > 0.25) { bomb = true; p.arms = -0.8; }
-        const target = clamp(W / 2 + lat * 380, 50, W - 50);
-        p.tilt = (target - p.x) / 120; p.x += (target - p.x) * Math.min(1, dt * 9);
+        const target = clamp(W / 2 + lat * 540, 50, W - 50);
+        p.tilt = (target - p.x) / 140; p.x += (target - p.x) * Math.min(1, dt * 18);
       } else {
         const k = KB[i] || KB[0], d = (keys[k.r] ? 1 : 0) - (keys[k.l] ? 1 : 0);
-        p.tilt = d; p.x = clamp(p.x + d * 460 * dt, 50, W - 50);
+        p.tilt = d; p.x = clamp(p.x + d * 680 * dt, 50, W - 50);
         if (kbBomb[i]) bomb = true;
       }
       kbBomb[i] = false;
