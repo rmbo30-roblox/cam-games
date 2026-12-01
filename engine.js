@@ -77,7 +77,7 @@ export function createEngine(cfg) {
     <div class="row">
       <button id="btnCam">Jugar con cámara</button>
       <button id="btnTest" class="alt">Probar cámara</button>
-      <button id="btnKey" class="alt">${cfg.kbLabel || 'Teclado'}</button>
+      <button id="btnKey" class="alt${cfg.touchOk ? '' : ' kbd-only'}">${cfg.kbLabel || 'Teclado'}</button>
     </div>
   </div>
 </div>

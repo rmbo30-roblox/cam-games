@@ -29,8 +29,8 @@ const seg = (px, py, x1, y1, x2, y2) => {          // distancia de un punto a un
 
 const E = createEngine({
   title: 'Ninja de frutas',
-  desc: 'Corta la fruta moviendo las <b>manos rápido</b> (como una espada) y <b>evita las bombas</b>.<br>Tienes 60 segundos. Cada jugador corta con sus dos manos; gana quien más puntos haga.<br>Con teclado: usa el <b>ratón</b> como espada (1 jugador).',
-  music: 'runner', maxPlayers: 4, kbMax: 1, kbLabel: 'Ratón (1 jugador)',
+  desc: 'Corta la fruta moviendo las <b>manos rápido</b> (como una espada) y <b>evita las bombas</b>.<br>Tienes 60 segundos. Cada jugador corta con sus dos manos; gana quien más puntos haga.<br>Sin cámara: usa el <b>ratón</b> o el <b>dedo</b> como espada (1 jugador).',
+  music: 'runner', maxPlayers: 4, kbMax: 1, touchOk: true, kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (1 jugador)' : 'Ratón (1 jugador)',
   hint: 'Después: mueve las manos rápido para cortar',
   start(E) {
     objs = []; splats = []; halves = []; parts = []; pops = []; flash = 0; spawnT = 0.6; timeLeft = ROUND;

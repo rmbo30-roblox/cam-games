@@ -23,9 +23,10 @@ html.touch #game{touch-action:none}
 html.touch h1,html.touch .back,html.touch #panel,html.touch #btnFs{display:none!important}
 html.touch body{min-height:100dvh;justify-content:center;background:#05070f}
 html.touch #wrap{width:min(100vw,calc(100dvh*16/9));border-radius:0;box-shadow:none}
-html.touch #menu{gap:8px;padding:10px}
+html.touch #menu{gap:6px;padding:8px;overflow-y:auto;justify-content:safe center}
 html.touch #menu h2{font-size:clamp(20px,6vh,34px)}
-html.touch #menu p{font-size:clamp(11px,3vh,14px);line-height:1.35;max-width:90%}
+html.touch #menu p{font-size:clamp(10px,2.8vh,13px);line-height:1.3;max-width:92%}
+html.touch #menu h2{margin:0}
 html.touch #menu button{padding:8px 14px;font-size:clamp(12px,3.4vh,16px)}
 html.touch #testBar{position:fixed;top:max(6px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));margin:0;gap:6px;z-index:40}
 html.touch #testBar button{padding:6px 10px;font-size:12px;white-space:nowrap}
