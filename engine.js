@@ -1,0 +1,491 @@
+// Motor compartido de los juegos con cámara: cámara + MediaPipe, seguimiento de 1-4 jugadores,
+// calibración, test de cámara, pausa, pantalla completa, sonido y bucle principal.
+// Cada juego define: { title, desc, music, maxPlayers, kbMax, kbLabel, hint, start(E), update(E,dt), draw(E,ctx), onKey?(E,e) }
+import {drawCamTest} from './camtest.js?v=14';
+import {unlock,sfx,playMusic,stopMusic,setSfx,setMusic,isSfx,isMus,pauseMusic,resumeMusic} from './audio.js?v=14';
+export {sfx,playMusic,stopMusic,unlock};
+export const COLORS = ['#ff6b6b', '#4dabf7', '#ffd43b', '#69db7c'];
+export const NAMES = ['J1', 'J2', 'J3', 'J4'];
+export const BONES = [[11,12],[11,13],[13,15],[12,14],[14,16],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28]];
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+const CSS = `
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(circle at 50% 0,#1b2a52,#0a0d18 70%);color:#e6edf3;font-family:system-ui,Segoe UI,sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+h1{font-size:18px;margin:10px 0 6px;letter-spacing:1px}
+.back{position:absolute;left:14px;top:12px;color:#9aa4b2;font-size:13px;text-decoration:none}
+.back:hover{color:#fff}
+#wrap{position:relative;width:min(96vw,960px);aspect-ratio:16/9;border-radius:12px;overflow:hidden;box-shadow:0 10px 40px #000a,0 0 0 1px #ffffff18;background:#000}
+#game{width:100%;height:100%;display:block;background:#222}
+#cam{position:absolute;right:8px;bottom:8px;width:22%;border:2px solid #fff5;border-radius:8px;background:#000;display:none}
+#menu{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:linear-gradient(#0b1020ee,#1b1030ee);text-align:center;padding:20px;z-index:10}
+#menu h2{margin:0;font-size:clamp(26px,5vw,46px);letter-spacing:2px;background:linear-gradient(90deg,#ffa94d,#ff6b6b,#4dabf7);-webkit-background-clip:text;color:transparent}
+#menu p{margin:0;max-width:640px;opacity:.88;font-size:clamp(13px,1.7vw,15px);line-height:1.55}
+.row{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap}
+button,select{font:inherit;padding:10px 18px;border-radius:10px;border:0;cursor:pointer}
+button{background:linear-gradient(#37b24d,#2b8a3e);color:#fff;font-weight:700;box-shadow:0 3px 0 #1b5e2b}
+button:active{transform:translateY(2px);box-shadow:none}
+button.alt{background:linear-gradient(#495057,#343a40);box-shadow:0 3px 0 #212529}
+#panel{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:center;margin:10px;font-size:14px}
+#panel label{display:flex;align-items:center;gap:6px}
+select{background:#21262d;color:#e6edf3;padding:6px 8px}
+#msg{min-height:20px;color:#f0b429;font-size:13px}
+#testBar{display:none;gap:10px;margin:12px 0 0;justify-content:center}
+#testBar button{padding:8px 16px;font-size:14px}
+#btnMenu{display:none;position:absolute;top:14px;right:14px;font-size:13px;padding:8px 14px;z-index:5}
+#btnFs{position:absolute;left:10px;bottom:10px;z-index:6;padding:6px 12px;font-size:12px;opacity:.88}
+#btnPause{display:none;position:absolute;left:176px;bottom:10px;z-index:6;padding:6px 12px;font-size:12px;opacity:.88}
+#pauseMenu{display:none;position:absolute;inset:0;z-index:20;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#050814cc;backdrop-filter:blur(3px)}
+#pauseMenu h3{margin:0 0 6px;font-size:clamp(26px,5vw,42px);letter-spacing:4px}
+#pauseMenu button{min-width:220px}
+:fullscreen{background:#05070f;overflow:hidden}
+:fullscreen h1,:fullscreen #panel,:fullscreen #msg,:fullscreen .back{display:none}
+:fullscreen body{justify-content:center}
+:fullscreen #wrap{width:min(100vw,calc((100vh - 64px)*16/9));border-radius:0;box-shadow:none}
+`;
+
+export function createEngine(cfg) {
+  const W = 960, H = 540;
+  const SIM = new URLSearchParams(location.search).has('sim');
+  const maxN = cfg.maxPlayers || 4;
+  document.title = cfg.title;
+  const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+  document.body.insertAdjacentHTML('afterbegin', `
+<a class="back" href="index.html">← Juegos</a>
+<h1>${cfg.title}</h1>
+<div id="wrap">
+  <canvas id="game" width="960" height="540"></canvas>
+  <canvas id="cam"></canvas>
+  <button id="btnPause" class="alt">⏸ Pausa (P)</button>
+  <button id="btnFs" class="alt">⛶ Pantalla completa (F)</button>
+  <button id="btnMenu" class="alt">☰ Menú · cambiar cámara/teclado (M)</button>
+  <div id="pauseMenu">
+    <h3>PAUSA</h3>
+    <button id="pResume">▶ Continuar (P)</button>
+    <button id="pRestart" class="alt">↻ Reiniciar</button>
+    <button id="pQual" class="alt"></button>
+    <button id="pMenu" class="alt">☰ Salir al menú</button>
+  </div>
+  <div id="menu">
+    <h2>${cfg.title}</h2>
+    <p>${cfg.desc}</p>
+    <div class="row">
+      <label>Jugadores
+        <select id="nPlayers">${Array.from({length: maxN}, (_, i) => `<option>${i + 1}</option>`).join('')}</select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="btnCam">Jugar con cámara</button>
+      <button id="btnTest" class="alt">Probar cámara</button>
+      <button id="btnKey" class="alt">${cfg.kbLabel || 'Teclado'}</button>
+    </div>
+  </div>
+</div>
+<div id="testBar"><button id="btnTestPlay">▶ Jugar (Enter)</button><button id="btnTestRecal" class="alt">↻ Recalibrar (R)</button><button id="btnTestMenu" class="alt">☰ Menú (M)</button></div>
+<div id="panel">
+  <label>Cámara <select id="camSel"><option value="">(por defecto)</option></select></label>
+  <label>Sensibilidad <input id="sens" type="range" min="0.5" max="2" step="0.1" value="1"></label>
+  <label><input id="half" type="checkbox"> Forzar mitad izquierda (cámara estéreo)</label>
+  <label><input id="sfxOn" type="checkbox" checked> Sonido</label>
+  <label><input id="musOn" type="checkbox" checked> Música</label>
+</div>
+<div id="msg"></div>`);
+  const $ = id => document.getElementById(id);
+  const cv = $('game'), ctx = cv.getContext('2d'), camCv = $('cam'), pctx = camCv.getContext('2d');
+  const msg = t => $('msg').textContent = t || '';
+  addEventListener('error', e => { $('msg').style.color = '#ff8787'; $('msg').textContent = '⚠ Error en el juego: ' + e.message + ' — recarga con Ctrl+F5'; });
+  addEventListener('unhandledrejection', e => { $('msg').style.color = '#ff8787'; $('msg').textContent = '⚠ Error: ' + ((e.reason && e.reason.message) || e.reason) + ' — recarga con Ctrl+F5'; });
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+
+  /* ---------------- cámara + poses ---------------- */
+  const video = document.createElement('video'); video.playsInline = true; video.muted = true;
+  const grab = document.createElement('canvas'), gctx = grab.getContext('2d');
+  let worker = null, wBusy = false, wInfo = null, delegateName = '', detMs = 0, detHz = 0, detN = 0, detT0 = performance.now();
+  const PERF = new URLSearchParams(location.search).has('perf') || localStorage.getItem('perf') === '1';
+  let frameMs = 16, lastFrameT = performance.now();
+  let landmarker = null, camOn = false, lastVT = -1, stream = null, lmN = 0, N = 1;
+  const T = [];
+  const mkTracker = () => ({x: null, base: null, cx: null, devS: 0, latch: false, edge: false, duck: false, axis: 0, present: false, lost: 0, midY: 0, mx: 0, lean: null, sw: 1, samples: [], lm: null, armRon: false, armLon: false});
+  const jT = () => 0.28 / $('sens').value, dT = () => 0.45 / $('sens').value;
+  let bright = 128, fps = 0, detCount = 0, lastFpsT = performance.now(), lastBrT = 0;
+  const testInfo = {cand: [], w: 1000, h: 600};
+  const bc = document.createElement('canvas'); bc.width = 32; bc.height = 18; const bctx = bc.getContext('2d', {willReadFrequently: true});
+
+  /* ---- calidad adaptativa (celulares de gama baja) ---- */
+  const QS = [1, 0.8, 0.6, 0.5], QGAP = [0, 0, 40, 70], QGRAB = [480, 384, 320, 256], QNAME = ['Alta', 'Media', 'Baja', 'Mínima'];
+  let qMode = localStorage.getItem('camq') || 'auto';                       // auto | 0..3
+  const lowEnd = (navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 4) <= 2;
+  let Q = qMode === 'auto' ? (lowEnd ? 2 : 0) : +qMode, rs = 1, qAcc = 0, qN = 0, qToast = 0, lastDetStart = 0;
+  function applyQ() {
+    rs = QS[Q]; const w = Math.round(W * rs), h = Math.round(H * rs);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = Q >= 2 ? 'low' : 'high';
+  }
+  applyQ();
+  const qLabel = () => 'Calidad: ' + (qMode === 'auto' ? 'Auto (' + QNAME[Q] + ')' : QNAME[Q]);
+
+  const E = {
+    ctx, W, H, T, sim: SIM, state: 'menu', usingCam: false, t: 0, overT: 0, restartReq: false, canvas: cv,
+    get N() { return N; }, set N(v) { N = v; },
+    get imgW() { return testInfo.w; }, get imgH() { return testInfo.h; },
+    get hasFeed() { return !SIM && camOn && grab.width > 0; },
+    sens: () => +$('sens').value,
+    get q() { return Q; },
+  };
+
+  async function listCams() {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    const sel = $('camSel'), cur = sel.value; sel.innerHTML = '';
+    devs.forEach((d, i) => { const o = document.createElement('option'); o.value = d.deviceId; o.textContent = d.label || ('Cámara ' + (i + 1)); sel.appendChild(o); });
+    if (cur) sel.value = cur;
+  }
+  async function openStream() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    const id = $('camSel').value;
+    stream = await navigator.mediaDevices.getUserMedia({video: id ? {deviceId: {exact: id}, width: {ideal: 640}, height: {ideal: 360}} : {width: {ideal: 640}, height: {ideal: 360}}, audio: false});
+    video.srcObject = stream; await video.play(); lastVT = -1;
+    await listCams();
+    const s = stream.getVideoTracks()[0].getSettings(); if (s.deviceId) $('camSel').value = s.deviceId;
+  }
+  function closeDetectors() {
+    if (worker) { try { worker.postMessage({type: 'close'}); worker.terminate(); } catch (e) {} worker = null; }
+    if (landmarker) { try { landmarker.close(); } catch (e) {} landmarker = null; }
+    wBusy = false;
+  }
+  function initWorker() {
+    return new Promise((resolve, reject) => {
+      const w = new Worker('poseworker.js?v=14'); let done = false;
+      const fail = e => { if (done) return; done = true; clearTimeout(to); try { w.terminate(); } catch (x) {} reject(e); };
+      const to = setTimeout(() => fail(new Error('timeout')), 45000);
+      w.onmessage = ev => {
+        const m = ev.data;
+        if (m.type === 'ready' && !done) { done = true; clearTimeout(to); delegateName = m.delegate + ' (worker)'; resolve(w); }
+        else if (m.type === 'error') fail(new Error(m.msg));
+        else if (m.type === 'result') onWorkerResult(m);
+      };
+      w.onerror = () => fail(new Error('error del worker'));
+      w.postMessage({type: 'init', wasm: new URL('./vendor/mediapipe/wasm', location.href).href, model: new URL('./models/pose_landmarker_lite.task', location.href).href, n: N});
+    });
+  }
+  function onWorkerResult(m) {
+    wBusy = false; if (!camOn || !wInfo) return;
+    detMs = detMs * 0.8 + m.ms * 0.2; detCount++; detN++;
+    processPoses(m.lm || [], wInfo.sw, wInfo.vh, true);
+  }
+  async function startCamera() {
+    if (SIM) { camOn = true; return; }
+    if ((landmarker || worker) && lmN === N) {
+      if (!stream || !stream.active) await openStream();
+      camOn = true; return;
+    }
+    closeDetectors();
+    msg('Cargando detector de pose…');
+    if (typeof Worker !== 'undefined' && !new URLSearchParams(location.search).has('noworker')) {
+      try { worker = await initWorker(); } catch (e) { console.warn('Worker no disponible, uso hilo principal:', e); worker = null; }
+    }
+    if (!worker) {
+      const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
+      const fs = await mp.FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', location.href).href);
+      const opts = d => ({baseOptions: {modelAssetPath: new URL('./models/pose_landmarker_lite.task', location.href).href, delegate: d}, runningMode: 'VIDEO', numPoses: N});
+      try { landmarker = await mp.PoseLandmarker.createFromOptions(fs, opts('GPU')); delegateName = 'GPU'; }
+      catch (e) { landmarker = await mp.PoseLandmarker.createFromOptions(fs, opts('CPU')); delegateName = 'CPU'; }
+    }
+    lmN = N;
+    msg('Abriendo cámara…'); await openStream();
+    camOn = true; msg('');
+  }
+  function stopCamera() {
+    if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+    camOn = false;
+  }
+  $('camSel').addEventListener('change', () => { if (camOn && !SIM) openStream().catch(e => msg('Error cámara: ' + e.message)); });
+
+  function detect() {
+    if (!camOn) return;
+    if (SIM) { detCount++; bright = 130; processPoses(window.__simPoses || [], 1000, 600); return; }
+    if (video.readyState < 2 || video.currentTime === lastVT) return;
+    lastVT = video.currentTime;
+    const vw = video.videoWidth, vh0 = video.videoHeight;
+    const half = $('half').checked || vw / vh0 > 2.5;
+    const srcW = half ? Math.floor(vw / 2) : vw, gs = Math.min(1, QGRAB[Q] / srcW);
+    const sw = Math.round(srcW * gs), vh = Math.round(vh0 * gs);
+    if (grab.width !== sw || grab.height !== vh) { grab.width = sw; grab.height = vh; }
+    gctx.drawImage(video, 0, 0, srcW, vh0, 0, 0, sw, vh);
+    detCount++;
+    if (performance.now() - lastBrT > 500) {
+      lastBrT = performance.now(); bctx.drawImage(grab, 0, 0, 32, 18);
+      const d = bctx.getImageData(0, 0, 32, 18).data; let s = 0;
+      for (let i = 0; i < d.length; i += 4) s += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      bright = s / (d.length / 4);
+    }
+    const nowM = performance.now(); if (nowM - lastDetStart < QGAP[Q]) return;
+    if (worker) {
+      if (wBusy) return;
+      lastDetStart = nowM;
+      wBusy = true; const ts = performance.now(), info = {sw, vh};
+      createImageBitmap(grab).then(bmp => {
+        if (!worker) { bmp.close(); wBusy = false; return; }
+        wInfo = info; worker.postMessage({type: 'frame', bmp, ts}, [bmp]);
+      }).catch(() => { wBusy = false; });
+      return;
+    }
+    lastDetStart = nowM; const t0 = performance.now();
+    const res = landmarker.detectForVideo(grab, t0);
+    detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
+    processPoses(res.landmarks || [], sw, vh, true);
+  }
+  function processPoses(list, sw, vh, draw) {
+    const cand = [];
+    for (const lm of list) {
+      if (!lm || lm[11].visibility < 0.5 || lm[12].visibility < 0.5) continue;
+      const a = lm[11], b = lm[12];
+      const c = {lm, mx: 1 - (a.x + b.x) / 2, midY: (a.y + b.y) / 2 * vh, swPx: Math.max(20, Math.hypot((a.x - b.x) * sw, (a.y - b.y) * vh)), tr: -1, lean: null};
+      const wr = lm[16], wl = lm[15];
+      c.armR = wr && wr.visibility > 0.4 ? (c.midY - wr.y * vh) / c.swPx : null;
+      c.armL = wl && wl.visibility > 0.4 ? (c.midY - wl.y * vh) / c.swPx : null;
+      const h1 = lm[23], h2 = lm[24];
+      if (h1 && h2 && h1.visibility > 0.5 && h2.visibility > 0.5) {
+        const hx = (h1.x + h2.x) / 2, hy = (h1.y + h2.y) / 2, sx = (a.x + b.x) / 2, sy = (a.y + b.y) / 2;
+        const torso = Math.max(20, Math.hypot((hx - sx) * sw, (hy - sy) * vh));
+        c.lean = (hx - sx) * sw / torso;
+      }
+      cand.push(c);
+    }
+    T.forEach(t => { t.present = false; });
+    if (E.state === 'calib' || E.state === 'test') { cand.sort((a, b) => a.mx - b.mx); cand.slice(0, N).forEach((c, i) => c.tr = i); }
+    else {
+      const pairs = [];
+      T.forEach((t, ti) => { if (t.x === null) return; cand.forEach((c, ci) => { const d = Math.abs(c.mx - t.x); if (d < 0.3) pairs.push([d, ti, ci]); }); });
+      pairs.sort((p, q) => p[0] - q[0]);
+      const tu = new Set(), cu = new Set();
+      for (const [, ti, ci] of pairs) { if (tu.has(ti) || cu.has(ci)) continue; tu.add(ti); cu.add(ci); cand[ci].tr = ti; }
+    }
+    const sens = +$('sens').value;
+    for (const c of cand) {
+      if (c.tr < 0) continue;
+      const t = T[c.tr];
+      t.present = true; t.x = (E.state === 'calib' || t.x === null) ? c.mx : t.x * 0.7 + c.mx * 0.3;
+      t.midY = c.midY; t.sw = c.swPx; t.mx = c.mx; t.lean = c.lean; t.lm = c.lm;
+      t.swFrac = c.swPx / sw; t.shY = c.midY / vh; t.swH = c.swPx / vh; t.hips = c.lean != null; t.armsVis = c.armR !== null && c.armL !== null;
+      const hi = 0.6 / sens, lo = 0.3 / sens;
+      t.armRon = c.armR !== null && (t.armRon ? c.armR > lo : c.armR > hi);
+      t.armLon = c.armL !== null && (t.armLon ? c.armL > lo : c.armL > hi);
+      if (t.base !== null) {
+        const dev = (t.base - c.midY) / c.swPx;
+        t.devS = t.devS * 0.5 + dev * 0.5;
+        if (!t.latch && t.devS > jT()) { t.latch = true; t.edge = true; }
+        else if (t.latch && t.devS < jT() * 0.5) t.latch = false;
+        t.duck = t.devS < -dT();
+        if (Math.abs(t.devS) < 0.12) t.base += (c.midY - t.base) * 0.02;
+      }
+    }
+    testInfo.cand = cand; testInfo.w = sw; testInfo.h = vh;
+    if (draw) drawPreview(cand, sw, vh);
+  }
+  function drawPreview(cand, sw, vh) {
+    const pw = camCv.width = 360, ph = camCv.height = Math.round(360 * vh / sw);
+    pctx.save(); pctx.translate(pw, 0); pctx.scale(-1, 1); pctx.drawImage(grab, 0, 0, pw, ph); pctx.restore();
+    pctx.lineWidth = 3;
+    for (const c of cand) {
+      pctx.strokeStyle = c.tr >= 0 ? COLORS[c.tr] : '#888';
+      for (const [a, b] of BONES) {
+        const p = c.lm[a], q = c.lm[b]; if (p.visibility < 0.4 || q.visibility < 0.4) continue;
+        pctx.beginPath(); pctx.moveTo((1 - p.x) * pw, p.y * ph); pctx.lineTo((1 - q.x) * pw, q.y * ph); pctx.stroke();
+      }
+    }
+  }
+
+  /* ---------------- ayudas para los juegos ---------------- */
+  // posición (en píxeles del lienzo, espejo) de la mano 'R' (derecha de la persona) o 'L' del jugador i; null si no se ve
+  E.hand = (i, side) => {
+    const t = T[i]; if (!t || !t.present || !t.lm) return null;
+    const wr = t.lm[side === 'R' ? 16 : 15], el = t.lm[side === 'R' ? 14 : 13];
+    if (!wr || wr.visibility < 0.35) return null;
+    let x = wr.x, y = wr.y;
+    if (el && el.visibility > 0.3) { x += (wr.x - el.x) * 0.35; y += (wr.y - el.y) * 0.35; }   // punta de la mano
+    return {x: (1 - x) * W, y: y * H};
+  };
+  E.drawFeed = (c, alpha) => {
+    if (!E.hasFeed || Q >= 3) return false;
+    c.save(); c.globalAlpha = alpha; c.translate(W, 0); c.scale(-1, 1); c.drawImage(grab, 0, 0, W, H); c.restore();
+    return true;
+  };
+  E.drawSkeleton = (c, i, lw = 4) => {
+    const t = T[i]; if (!t || !t.present || !t.lm) return;
+    c.strokeStyle = COLORS[i]; c.lineWidth = lw; c.lineCap = 'round';
+    for (const [a, b] of BONES) {
+      const p = t.lm[a], q = t.lm[b]; if (p.visibility < 0.4 || q.visibility < 0.4) continue;
+      c.beginPath(); c.moveTo((1 - p.x) * W, p.y * H); c.lineTo((1 - q.x) * W, q.y * H); c.stroke();
+    }
+    const n = t.lm[0]; if (n && n.visibility > 0.4) { c.fillStyle = COLORS[i]; c.beginPath(); c.arc((1 - n.x) * W, n.y * H, 12, 0, 7); c.fill(); }
+  };
+  E.edgeAny = () => T.some(t => t.edge);
+  E.bigText = (t, x, y, size, col) => {
+    ctx.font = `800 ${size}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(5, size / 7); ctx.strokeStyle = '#000b'; ctx.strokeText(t, x, y); ctx.fillStyle = col; ctx.fillText(t, x, y);
+  };
+  E.panel = (x, y, w, h) => { ctx.fillStyle = '#0a0d1acc'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 12); ctx.fill(); ctx.strokeStyle = '#ffffff22'; ctx.lineWidth = 1; ctx.stroke(); };
+  E.over = () => { E.state = 'over'; E.overT = 0; E.restartReq = false; stopMusic(); window.camAds && camAds.gameOver(); };
+  E.ranking = (rows, title) => {       // rows: [{i, text}] ya ordenadas; pantalla de resultados estándar
+    ctx.fillStyle = '#000c'; ctx.fillRect(0, 0, W, H);
+    E.bigText(title, W / 2, 110, 54, '#ffd43b');
+    const medals = ['#ffd43b', '#ced4da', '#e8a070', '#868e96'];
+    rows.forEach((r, k) => {
+      const y = 150 + k * 58; E.panel(W / 2 - 230, y, 460, 48);
+      ctx.fillStyle = medals[k]; ctx.beginPath(); ctx.arc(W / 2 - 200, y + 24, 15, 0, 7); ctx.fill();
+      ctx.fillStyle = '#10131f'; ctx.font = '800 16px system-ui'; ctx.textAlign = 'center'; ctx.fillText(k + 1, W / 2 - 200, y + 30);
+      ctx.textAlign = 'left'; ctx.font = '700 20px system-ui'; ctx.fillStyle = COLORS[r.i]; ctx.fillText(NAMES[r.i], W / 2 - 170, y + 31);
+      ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.fillText(r.text, W / 2 + 210, y + 31);
+    });
+    if (E.overT > 1.2) E.bigText(E.usingCam ? '¡Salta para jugar otra vez!' : 'Pulsa Espacio para jugar otra vez', W / 2, H - 50, 26, '#69db7c');
+  };
+
+  /* ---------------- estados ---------------- */
+  function begin() {
+    E.t = 0; E.overT = 0; E.restartReq = false; E.state = 'play';
+    $('pauseMenu').style.display = 'none';
+    if (cfg.music) playMusic(cfg.music); else stopMusic();
+    cfg.start(E);
+  }
+  E.begin = begin;
+  function goMenu() {
+    if (E.state === 'menu') return;
+    E.state = 'menu'; stopMusic(); $('pauseMenu').style.display = 'none'; E.usingCam = false;
+    $('menu').style.display = 'flex'; $('btnMenu').style.display = 'none'; msg('');
+    if (cfg.onMenu) cfg.onMenu(E);
+  }
+  function pauseGame() { if (E.state !== 'play') return; E.state = 'pause'; $('pauseMenu').style.display = 'flex'; pauseMusic(); }
+  function resumeGame() { if (E.state !== 'pause') return; E.state = 'play'; $('pauseMenu').style.display = 'none'; resumeMusic(); }
+  const togglePause = () => { if (E.state === 'play') pauseGame(); else if (E.state === 'pause') resumeGame(); };
+
+  $('btnKey').onclick = () => { unlock(); stopCamera(); N = Math.min(+$('nPlayers').value, cfg.kbMax || 1); E.usingCam = false; $('menu').style.display = 'none'; begin(); };
+  $('btnCam').onclick = async () => {
+    unlock(); N = +$('nPlayers').value;
+    try { await startCamera(); } catch (e) { msg('No se pudo iniciar la cámara: ' + e.message); return; }
+    T.length = 0; for (let i = 0; i < N; i++) T.push(mkTracker());
+    E.usingCam = true; $('menu').style.display = 'none'; E.calT = 0; E.state = 'calib';
+  };
+  $('btnTest').onclick = async () => {
+    unlock(); N = +$('nPlayers').value;
+    try { await startCamera(); } catch (e) { msg('No se pudo iniciar la cámara: ' + e.message); return; }
+    T.length = 0; for (let i = 0; i < N; i++) T.push(mkTracker());
+    E.usingCam = true; $('menu').style.display = 'none'; E.state = 'test';
+  };
+  const testRecal = () => T.forEach(t => { t.base = null; });
+  const testPlay = () => { if (E.state !== 'test') return; T.forEach(t => { t.base = null; t.samples = []; }); E.calT = 0; E.state = 'calib'; };
+  $('btnTestPlay').onclick = testPlay; $('btnTestRecal').onclick = testRecal; $('btnTestMenu').onclick = goMenu;
+  $('btnMenu').onclick = goMenu; $('btnPause').onclick = pauseGame; $('pResume').onclick = resumeGame;
+  $('pRestart').onclick = () => { if (E.usingCam) { begin(); } else begin(); };
+  $('pMenu').onclick = goMenu;
+  $('pQual').textContent = qLabel();
+  $('pQual').onclick = () => {
+    const order = ['auto', '0', '1', '2', '3']; qMode = order[(order.indexOf(qMode) + 1) % order.length];
+    localStorage.setItem('camq', qMode); Q = qMode === 'auto' ? (lowEnd ? 2 : 0) : +qMode; qAcc = 0; qN = 0; applyQ(); $('pQual').textContent = qLabel();
+  };
+  function toggleFs() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(e => msg('Pantalla completa no disponible: ' + e.message));
+  }
+  $('btnFs').onclick = toggleFs;
+  document.addEventListener('fullscreenchange', () => { $('btnFs').textContent = document.fullscreenElement ? '✕ Salir (F)' : '⛶ Pantalla completa (F)'; });
+  $('sfxOn').checked = isSfx(); $('musOn').checked = isMus();
+  $('sfxOn').onchange = e => { unlock(); setSfx(e.target.checked); };
+  $('musOn').onchange = e => { unlock(); setMusic(e.target.checked); };
+  cv.addEventListener('pointerdown', () => { if (E.state === 'over') E.restartReq = true; });
+
+  addEventListener('keydown', e => {
+    if (e.repeat) { if (cfg.onKey) cfg.onKey(E, e); return; }
+    if (e.code === 'KeyF') { toggleFs(); return; }
+    if (e.code === 'KeyP') { togglePause(); return; }
+    if (e.code === 'Escape') { if (E.state === 'play' || E.state === 'pause') togglePause(); else goMenu(); return; }
+    if (e.code === 'KeyM') { if (E.state === 'play') pauseGame(); else goMenu(); return; }
+    if (E.state === 'test') { if (e.code === 'Enter') testPlay(); if (e.code === 'KeyR') testRecal(); return; }
+    if (E.state === 'over' && (e.code === 'Space' || e.code === 'Enter')) { E.restartReq = true; e.preventDefault(); return; }
+    if (cfg.onKey) cfg.onKey(E, e);
+  });
+  addEventListener('keyup', e => { if (cfg.onKeyUp) cfg.onKeyUp(E, e); });
+
+  /* ---------------- bucle ---------------- */
+  function testTick(dt, now) {
+    if (now - lastFpsT > 1000) { fps = detCount * 1000 / (now - lastFpsT); detCount = 0; lastFpsT = now; }
+    const inTest = E.state === 'test';
+    $('testBar').style.display = inTest ? 'flex' : 'none';
+    $('btnPause').style.display = E.state === 'play' ? 'block' : 'none';
+    $('btnMenu').style.display = E.state === 'over' ? 'block' : 'none';
+    camCv.style.display = (camOn && !inTest && !cfg.hidePreview) ? 'block' : 'none';
+    if (!inTest) return;
+    T.forEach(t => {
+      if (t.present && t.base === null) { t.base = t.midY; t.cx = t.mx; t.devS = 0; t.latch = false; t.axis = 0; }
+      if (t.edge) { t.flash = 0.45; t.edge = false; }
+      if (t.flash > 0) t.flash -= dt;
+    });
+  }
+  function drawOverlays() {
+    ctx.textAlign = 'center';
+    if (E.state === 'calib') {
+      ctx.fillStyle = '#000b'; ctx.fillRect(0, 0, W, H);
+      const have = T.filter(t => t.present).length;
+      if (have < N) { E.bigText('Colócate frente a la cámara', W / 2, 215, 42, '#fff'); E.bigText(`Jugadores detectados ${have}/${N}`, W / 2, 275, 30, have ? '#ffd43b' : '#ff8787'); }
+      else { E.bigText('¡Quieto, de pie y centrado! Calibrando…', W / 2, 215, 38, '#fff'); E.bigText(Math.max(0, 2.5 - E.calT).toFixed(1) + ' s', W / 2, 290, 60, '#69db7c'); }
+      if (cfg.hint) E.bigText(cfg.hint, W / 2, 350, 22, '#cbd5e1');
+      T.forEach((t, i) => {
+        const x = W / 2 + (i - (N - 1) / 2) * 70; ctx.fillStyle = t.present ? COLORS[i] : '#ffffff22'; ctx.beginPath(); ctx.arc(x, 400, 20, 0, 7); ctx.fill();
+        ctx.fillStyle = '#10131f'; ctx.font = '700 14px system-ui'; ctx.textAlign = 'center'; ctx.fillText(NAMES[i], x, 405);
+      });
+    }
+    if (E.state === 'paused') { ctx.fillStyle = '#000a'; ctx.fillRect(0, 0, W, H); E.bigText('No te veo…', W / 2, 270, 56, '#f0b429'); }
+  }
+  function drawTestScreen() {
+    drawCamTest(ctx, {W, H, grab, hasImg: !SIM && grab.width > 0, imgW: SIM ? testInfo.w : (grab.width || 16), imgH: SIM ? testInfo.h : (grab.height || 9),
+      T, N, cand: testInfo.cand, COLORS, NAMES, mode: 'none', bright, fps, sim: SIM, jT: jT(), dT: dT()});
+  }
+  let last = performance.now();
+  function frame(now) {
+    const rawDt = (now - last) / 1000;
+    const dt = Math.min(0.05, rawDt); last = now;
+    ctx.setTransform(rs, 0, 0, rs, 0, 0);
+    if (E.state === 'play' && qMode === 'auto' && Q < 3 && document.visibilityState === 'visible' && rawDt < 0.25) {
+      qAcc += rawDt; qN++;
+      if (qAcc >= 2.5) { if (qAcc / qN * 1000 > 30) { Q++; applyQ(); qToast = 2.5; $('pQual').textContent = qLabel(); } qAcc = 0; qN = 0; }
+    } else { qAcc = 0; qN = 0; }
+    frameMs = frameMs * 0.95 + (now - lastFrameT) * 0.05; lastFrameT = now;
+    if (E.usingCam) { detect(); T.forEach(t => { t.lost = t.present ? 0 : t.lost + dt; }); }
+    testTick(dt, now);
+    if (E.state === 'calib') {
+      const all = T.length === N && T.every(t => t.present);
+      if (!all) { E.calT = 0; T.forEach(t => t.samples = []); }
+      else {
+        E.calT += dt; if (E.calT > 1.5) T.forEach(t => t.samples.push({y: t.midY, mx: t.mx}));
+        if (E.calT >= 2.5 && T.every(t => t.samples.length)) {
+          T.forEach(t => { t.base = t.samples.reduce((a, s) => a + s.y, 0) / t.samples.length; t.cx = t.samples.reduce((a, s) => a + s.mx, 0) / t.samples.length; t.devS = 0; t.latch = false; t.edge = false; t.duck = false; });
+          begin();
+        }
+      }
+    } else if (E.state === 'play') {
+      if (E.usingCam && T.every(t => t.lost > 1.0)) E.state = 'paused';
+      E.t += dt; cfg.update(E, dt);
+    } else if (E.state === 'paused') {
+      if (T.some(t => t.present)) E.state = 'play';
+    } else if (E.state === 'pause') {
+      T.forEach(t => t.edge = false);
+    } else if (E.state === 'over') {
+      E.overT += dt;
+      const go = E.restartReq || T.some(t => t.edge); T.forEach(t => t.edge = false);
+      if (E.overT > 1.2 && go) begin();
+    }
+    if (E.state === 'test') drawTestScreen();
+    else { cfg.draw(E, ctx); drawOverlays(); }
+    if (qToast > 0) { qToast -= dt; ctx.save(); ctx.globalAlpha = Math.min(1, qToast); ctx.font = '700 14px system-ui'; ctx.textAlign = 'center'; ctx.fillStyle = '#000a'; ctx.fillRect(W / 2 - 150, H - 40, 300, 28); ctx.fillStyle = '#ffd43b'; ctx.fillText('Rendimiento: calidad ' + QNAME[Q].toLowerCase(), W / 2, H - 21); ctx.restore(); }
+    if (PERF) {
+      if (now - detT0 > 1000) { detHz = detN * 1000 / (now - detT0); detN = 0; detT0 = now; }
+      ctx.save(); ctx.fillStyle = '#000b'; ctx.fillRect(W - 250, 6, 244, 56); ctx.fillStyle = '#7CFC00'; ctx.font = '700 13px monospace'; ctx.textAlign = 'left';
+      ctx.fillText('juego ' + (1000 / frameMs).toFixed(0) + ' fps · ' + frameMs.toFixed(1) + ' ms', W - 242, 24);
+      ctx.fillText('detec ' + detHz.toFixed(0) + ' Hz · ' + detMs.toFixed(0) + ' ms', W - 242, 42);
+      ctx.fillText((delegateName || '-') + ' · calidad ' + QNAME[Q], W - 242, 58); ctx.restore();
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  window.__E = E;
+  return E;
+}

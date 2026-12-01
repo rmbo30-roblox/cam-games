@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Penaltis</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {drawFigure} from './poses.js?v=14';
+import {IMG, loadSprites} from './sprites.js?v=14';
+loadSprites(['ball', 'kicker', 'keeper_red', 'keeper_blue', 'keeper_yellow', 'keeper_green']);
+const KEEPER = ['keeper_red', 'keeper_blue', 'keeper_yellow', 'keeper_green'];
+let ballSpin = 0;
+
+const SHOTS = 10, GX = [300, 480, 660], GOAL = {x: 170, y: 120, w: 620, h: 250};
+const AIM = 1.3, FLY = 0.85, RES = 1.3;
+let shot = 0, phase = 'aim', pt = 0, target = 1, hint = 1, zone = [], dispX = [], saves = [], last = [], pops = [], flash = 0, bgCache = null;
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; });
+addEventListener('keyup', e => { keys[e.code] = false; });
+const KB = [['ArrowLeft', 'ArrowRight'], ['KeyA', 'KeyD']];
+
+function newShot() {
+  phase = 'aim'; pt = 0; target = Math.floor(Math.random() * 3);
+  hint = Math.random() < 0.65 ? target : Math.floor(Math.random() * 3);     // el pateador a veces engaña
+  last = last.map(() => null);
+}
+const E = createEngine({
+  title: 'Penaltis',
+  desc: 'Eres el <b>portero</b>. Inclínate o da un paso a la <b>izquierda</b> o a la <b>derecha</b> para lanzarte y parar el penalti; quédate en el centro para cubrir el medio.<br>Fíjate en la flecha del pateador… ¡pero a veces engaña! Son 10 disparos y gana quien pare más.<br>Con teclado: <b>← →</b> (J1) y <b>A D</b> (J2).',
+  music: 'dusk', maxPlayers: 4, kbMax: 2, kbLabel: 'Teclado (J1: ← → · J2: A D)',
+  hint: 'Después: lánzate a los lados para parar los penaltis',
+  start(E) {
+    const n = E.N; shot = 0; pops = []; flash = 0;
+    zone = Array(n).fill(1); dispX = Array(n).fill(GX[1]); saves = Array(n).fill(0); last = Array(n).fill(null);
+    newShot();
+  },
+  update(E, dt) {
+    pt += dt; flash = Math.max(0, flash - dt * 2.5);
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    for (let i = 0; i < E.N; i++) {
+      let z = 1;
+      if (E.usingCam) {
+        const t = E.T[i];
+        if (t && t.present && t.cx != null) { const lat = (t.x - t.cx) / Math.max(0.05, t.swFrac * 1.25); z = lat < -0.45 ? 0 : lat > 0.45 ? 2 : 1; }
+      } else {
+        const k = KB[i] || KB[0], l = keys[k[0]], r = keys[k[1]];
+        z = l && !r ? 0 : r && !l ? 2 : 1;
+      }
+      zone[i] = z; dispX[i] += (GX[z] - dispX[i]) * Math.min(1, dt * 9);
+    }
+    if (phase === 'aim' && pt >= AIM) { phase = 'fly'; pt = 0; sfx.slice(); }
+    else if (phase === 'fly' && pt >= FLY) {
+      phase = 'result'; pt = 0;
+      for (let i = 0; i < E.N; i++) {
+        const ok = zone[i] === target; last[i] = ok;
+        if (ok) { saves[i]++; sfx.coin(); pops.push({x: dispX[i], y: 330 - i * 4, t: 1, txt: '¡PARADA!', col: COLORS[i]}); }
+      }
+      if (!last.some(v => v)) { sfx.hurt(); flash = 0.5; pops.push({x: GX[target], y: 250, t: 1.1, txt: '¡GOL!', col: '#ff6b6b'}); }
+    } else if (phase === 'result' && pt >= RES) {
+      shot++;
+      if (shot >= SHOTS) { E.over(); sfx.clear(); return; }
+      newShot();
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let rnd = 777; const R = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647;
+      // cielo nocturno con reflectores
+      let g = b.createLinearGradient(0, 0, 0, 250); g.addColorStop(0, '#060d24'); g.addColorStop(1, '#1b2f5e');
+      b.fillStyle = g; b.fillRect(0, 0, W, 250);
+      // grada con publico
+      b.fillStyle = '#10182e'; b.fillRect(0, 70, W, 130);
+      for (let k = 0; k < 520; k++) { const x = R() * W, y = 74 + R() * 120; b.fillStyle = ['#e03131', '#ffd43b', '#4dabf7', '#f8f9fa', '#69db7c', '#ff922b'][k % 6]; b.globalAlpha = 0.55 + R() * 0.4; b.beginPath(); b.arc(x, y, 3 + R() * 2, 0, 7); b.fill(); }
+      b.globalAlpha = 1;
+      g = b.createLinearGradient(0, 70, 0, 205); g.addColorStop(0, '#0000'); g.addColorStop(1, '#000a'); b.fillStyle = g; b.fillRect(0, 70, W, 135);
+      b.fillStyle = '#e8ecf3'; b.fillRect(0, 196, W, 10);                                       // valla publicitaria
+      for (let x = 0; x < W; x += 120) { b.fillStyle = (x / 120) % 2 ? '#e03131' : '#1c7ed6'; b.fillRect(x + 4, 198, 112, 6); }
+      // reflectores
+      for (const lx of [120, 840]) { const lg = b.createRadialGradient(lx, 30, 4, lx, 30, 280); lg.addColorStop(0, '#fffbe6cc'); lg.addColorStop(0.15, '#fff3b055'); lg.addColorStop(1, '#fff3b000'); b.fillStyle = lg; b.fillRect(0, 0, W, 330);
+        b.fillStyle = '#fff'; for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) { b.beginPath(); b.arc(lx - 18 + i * 12, 14 + j * 12, 4.5, 0, 7); b.fill(); } }
+      // cesped con franjas en perspectiva
+      g = b.createLinearGradient(0, 206, 0, H); g.addColorStop(0, '#1d6b34'); g.addColorStop(1, '#2f9a4a');
+      b.fillStyle = g; b.fillRect(0, 206, W, H - 206);
+      for (let k = 0; k < 9; k++) { const y0 = 206 + (k / 9) ** 1.6 * (H - 206), y1 = 206 + ((k + 1) / 9) ** 1.6 * (H - 206); if (k % 2) { b.fillStyle = '#0003'; b.fillRect(0, y0, W, y1 - y0); } }
+      // area y linea de gol
+      b.strokeStyle = '#ffffffcc'; b.lineWidth = 4; b.beginPath(); b.moveTo(0, 372); b.lineTo(W, 372); b.stroke();
+      b.beginPath(); b.moveTo(70, 372); b.lineTo(10, 540); b.moveTo(W - 70, 372); b.lineTo(W - 10, 540); b.moveTo(120, 372); b.lineTo(120, 372); b.stroke();
+      b.beginPath(); b.moveTo(40, 500); b.lineTo(W - 40, 500); b.stroke();
+      b.fillStyle = '#fff'; b.beginPath(); b.ellipse(W / 2, 486, 7, 3.5, 0, 0, 7); b.fill();     // punto de penalti
+      // fondo de red (oscuro) y malla
+      b.fillStyle = '#0a1a14aa'; b.fillRect(GOAL.x, GOAL.y, GOAL.w, GOAL.h);
+      b.strokeStyle = '#ffffff30'; b.lineWidth = 1.2;
+      for (let x = GOAL.x; x <= GOAL.x + GOAL.w; x += 16) { b.beginPath(); b.moveTo(x, GOAL.y); b.lineTo(x, GOAL.y + GOAL.h); b.stroke(); }
+      for (let y = GOAL.y; y <= GOAL.y + GOAL.h; y += 16) { b.beginPath(); b.moveTo(GOAL.x, y); b.lineTo(GOAL.x + GOAL.w, y); b.stroke(); }
+      // postes con volumen
+      const post = (x, y, w, h) => { const pg = b.createLinearGradient(x, 0, x + w, 0); pg.addColorStop(0, '#fff'); pg.addColorStop(0.5, '#ced4da'); pg.addColorStop(1, '#868e96'); b.fillStyle = pg; b.fillRect(x, y, w, h); };
+      post(GOAL.x - 8, GOAL.y - 8, 12, GOAL.h + 14); post(GOAL.x + GOAL.w - 4, GOAL.y - 8, 12, GOAL.h + 14);
+      const bg2 = b.createLinearGradient(0, GOAL.y - 8, 0, GOAL.y + 4); bg2.addColorStop(0, '#fff'); bg2.addColorStop(1, '#868e96'); b.fillStyle = bg2; b.fillRect(GOAL.x - 8, GOAL.y - 8, GOAL.w + 16, 12);
+      b.fillStyle = '#0004'; b.fillRect(GOAL.x - 6, GOAL.y + GOAL.h + 6, GOAL.w + 12, 8);        // sombra de los postes
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.18);
+    const playing = E.state === 'play' || E.state === 'pause' || E.state === 'paused' || E.state === 'over';
+    if (playing) {
+      // porteros (sprite 3D; al lanzarse se inclinan alrededor de los pies)
+      for (let i = 0; i < E.N; i++) {
+        const lean = clamp((dispX[i] - GX[1]) / 180, -1, 1), im = IMG[KEEPER[i % 4]], sz = 232, fy = 362 + i * 3 - Math.abs(lean) * 26;
+        c.save(); c.globalAlpha = E.N > 1 ? 0.88 : 1;
+        c.fillStyle = '#0005'; c.beginPath(); c.ellipse(dispX[i], 366 + i * 3, 52, 10, 0, 0, 7); c.fill();
+        if (im) { c.translate(dispX[i], fy); c.rotate(lean * 0.95); c.drawImage(im, -sz / 2, -0.914 * sz, sz, sz); }
+        else drawFigure(c, dispX[i], 300 + i * 6, 34, lean < -0.3 ? 'izquierdo' : lean > 0.3 ? 'derecho' : 'cruz', COLORS[i], 0.3);
+        c.restore();
+        c.font = '700 11px system-ui'; c.fillStyle = COLORS[i]; c.textAlign = 'center'; c.fillText(NAMES[i], dispX[i], 392);
+      }
+      // pateador y flecha
+      { const im = IMG.kicker, lunge = phase === 'fly' ? Math.min(1, pt / 0.2) * 10 : 0; c.fillStyle = '#0005'; c.beginPath(); c.ellipse(W / 2 - 46, 508, 60, 11, 0, 0, 7); c.fill();
+        if (im) c.drawImage(im, W / 2 - 46 - 105, 508 - lunge - 0.923 * 210, 210, 210); else drawFigure(c, W / 2 - 60, 470, 30, 'derecho', '#e9ecef', 0.3); }
+      if (phase === 'aim' && pt > AIM * 0.45) {
+        const hx = GX[hint]; c.fillStyle = '#ffd43b'; c.globalAlpha = 0.5 + 0.5 * Math.sin(pt * 20);
+        c.beginPath(); c.moveTo(W / 2 + (hx - W / 2) * 0.25, 425); c.lineTo(W / 2 + (hx - W / 2) * 0.25 - 14, 445); c.lineTo(W / 2 + (hx - W / 2) * 0.25 + 14, 445); c.fill(); c.globalAlpha = 1;
+        E.bigText('¡Prepárate!', W / 2, 90, 30, '#ffd43b');
+      }
+      // balon
+      let bx = W / 2, by = 468, bs = 17;
+      if (phase === 'fly' || phase === 'result') {
+        const f = phase === 'fly' ? pt / FLY : 1, e = 1 - (1 - f) * (1 - f);
+        bx = W / 2 + (GX[target] - W / 2) * e; by = 468 + (270 - 468) * e - Math.sin(f * Math.PI) * 28; bs = 17 - 8 * e;
+      }
+      { ballSpin += (phase === 'fly' ? 0.35 : 0); const im = IMG.ball, d = bs * 2.4;
+        c.fillStyle = '#0006'; c.beginPath(); c.ellipse(bx + 3, (phase === 'aim' ? 478 : Math.min(486, by + 22)), bs * 0.9, bs * 0.28, 0, 0, 7); c.fill();
+        if (im) { c.save(); c.translate(bx, by); c.rotate(ballSpin); c.drawImage(im, -d / 2, -d / 2, d, d); c.restore(); }
+        else { c.fillStyle = '#fff'; c.beginPath(); c.arc(bx, by, bs, 0, 7); c.fill(); c.strokeStyle = '#222'; c.lineWidth = 2; c.stroke(); } }
+      // HUD
+      E.panel(W / 2 - 80, 12, 160, 44);
+      c.textAlign = 'center'; c.font = '800 20px system-ui'; c.fillStyle = '#fff'; c.fillText('Disparo ' + Math.min(SHOTS, shot + 1) + ' / ' + SHOTS, W / 2, 41);
+      for (let i = 0; i < E.N; i++) {
+        const x = 16 + i * 196; E.panel(x, 12, 186, 52);
+        c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(x, 12, 7, 52, [12, 0, 0, 12]); c.fill();
+        c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillText(NAMES[i], x + 18, 29);
+        c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(saves[i] + ' paradas', x + 18, 54);
+        if (last[i] !== null && last[i] !== undefined) { c.textAlign = 'right'; c.font = '800 20px system-ui'; c.fillStyle = last[i] ? '#69db7c' : '#ff6b6b'; c.fillText(last[i] ? '✔' : '✘', x + 176, 54); }
+      }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 34, q.col); c.globalAlpha = 1; }
+      if (flash > 0) { c.fillStyle = `rgba(255,70,70,${flash * 0.35})`; c.fillRect(0, 0, W, H); }
+    }
+    if (E.state === 'over') E.ranking(saves.map((s, i) => ({i, s})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' / ' + SHOTS + ' paradas'})), '¡FIN DE LA TANDA!');
+  },
+  onKey() {},
+});
+window.__penaltis = () => ({shot, phase, target, zone, saves});
+</script>
+</body>
+</html>

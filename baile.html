@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Baile</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {POSES, features, matchPose, drawFigure} from './poses.js?v=14';
+
+const KB1 = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'], KB2 = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY'];
+const STEP_COL = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#4dabf7', '#da77f2'];
+const CARDS = 24, LINE = 190, SPEED = 230, WIN = 0.5;       // x de la linea, px/seg, ventana de acierto (s)
+let sparks = [], cards = [], songT = 0, score = [], combo = [], best = [], res = [], hold = [], kbPose = [], kbT = [], pops = [], lastBeat = -1, bpmGap = 1.2, hits = [], perfect = [], bgCache = null;
+
+function build() {
+  cards = []; let t = 3.2, prev = -1;
+  for (let k = 0; k < CARDS; k++) {
+    let p; do { p = Math.floor(Math.random() * POSES.length); } while (p === prev); prev = p;
+    cards.push({t, p}); t += Math.max(0.85, 1.5 - k * 0.03);
+  }
+}
+const E = createEngine({
+  title: 'Baile',
+  desc: 'Las poses llegan <b>de derecha a izquierda</b> al ritmo de la música. Cuando una tarjeta cruce la <b>línea brillante</b>, ¡haz esa pose!<br>Más puntos cuanto más justo y más combos seguidos. 24 poses en total.<br>Con teclado: <b>1-6</b> (J1) y <b>Q W E R T Y</b> (J2).',
+  music: 'dusk', maxPlayers: 4, kbMax: 2, kbLabel: 'Teclado (J1: 1-6 · J2: QWERTY)',
+  hint: 'Después: haz la pose cuando la tarjeta llegue a la línea',
+  start(E) {
+    const n = E.N; build(); songT = 0; pops = []; lastBeat = -1;
+    score = Array(n).fill(0); combo = Array(n).fill(0); best = Array(n).fill(0); hits = Array(n).fill(0); perfect = Array(n).fill(0);
+    res = Array.from({length: n}, () => Array(CARDS).fill(0));            // 0 pendiente, 1 acierto, 2 fallo
+    hold = Array.from({length: n}, () => Array(CARDS).fill(0));
+    kbPose = Array(n).fill(null); kbT = Array(n).fill(0); sparks = [];
+  },
+  update(E, dt) {
+    songT += dt;
+    sparks.forEach(q => { q.t -= dt; q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 500 * dt; }); sparks = sparks.filter(q => q.t > 0);
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    for (let i = 0; i < E.N; i++) if (kbT[i] > 0) { kbT[i] -= dt; if (kbT[i] <= 0) kbPose[i] = null; }
+    // pulso: un tic en cada tarjeta
+    const bi = cards.findIndex(c => c.t > songT - 0.02);
+    if (bi >= 0 && bi !== lastBeat && cards[bi].t - songT < 0.03) { lastBeat = bi; sfx.note(cards[bi].p); }
+    cards.forEach((cd, k) => {
+      for (let i = 0; i < E.N; i++) {
+        if (res[i][k]) continue;
+        const dtc = songT - cd.t;
+        if (Math.abs(dtc) <= WIN) {
+          const id = POSES[cd.p].id, m = E.usingCam ? matchPose(id, features(E, i)) : kbPose[i] === id;
+          hold[i][k] = m ? hold[i][k] + dt : 0;
+          if (hold[i][k] >= (E.usingCam ? 0.22 : 0.01)) {
+            const perf = Math.abs(dtc) < 0.22; res[i][k] = 1; combo[i]++; best[i] = Math.max(best[i], combo[i]); hits[i]++;
+            if (perf) perfect[i]++;
+            const pts = (perf ? 100 : 60) + Math.min(combo[i], 10) * 5; score[i] += pts; sfx.coin();
+            for (let q = 0; q < (perf ? 18 : 9); q++) sparks.push({x: LINE, y: 245, vx: (Math.random() - 0.3) * 260, vy: (Math.random() - 0.5) * 320, t: 0.6 + Math.random() * 0.3, col: perf ? '#ffd43b' : COLORS[i]});
+            pops.push({x: LINE + 40 + i * 60, y: 300 - i * 24, t: 0.9, txt: (perf ? '¡PERFECTO! +' : '¡BIEN! +') + pts, col: COLORS[i]});
+          }
+        } else if (dtc > WIN) { res[i][k] = 2; combo[i] = 0; }
+      }
+    });
+    if (songT > cards[CARDS - 1].t + WIN + 0.8) { E.over(); sfx.clear(); }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#220a45'); g.addColorStop(0.5, '#150a33'); g.addColorStop(1, '#0a0620'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      // pared de leds
+      for (let x = 0; x < W; x += 24) for (let y = 0; y < 120; y += 24) { b.fillStyle = ['#ff6b6b', '#4dabf7', '#da77f2', '#69db7c', '#ffd43b'][((x / 24) * 3 + (y / 24) * 7) % 5]; b.globalAlpha = 0.07 + 0.05 * (((x + y) / 24) % 3); b.beginPath(); b.roundRect(x + 3, y + 3, 18, 18, 4); b.fill(); }
+      b.globalAlpha = 1;
+      // pista de baile en perspectiva (horizonte y=370)
+      const HZ = 370, cols = 14;
+      g = b.createLinearGradient(0, HZ, 0, H); g.addColorStop(0, '#2b1458'); g.addColorStop(1, '#120a2b'); b.fillStyle = g; b.fillRect(0, HZ, W, H - HZ);
+      for (let r = 0; r < 7; r++) for (let k = -cols; k < cols; k++) {
+        const t0 = (r / 7) ** 1.7, t1 = ((r + 1) / 7) ** 1.7, y0 = HZ + t0 * (H - HZ), y1 = HZ + t1 * (H - HZ), s0 = 0.18 + t0 * 0.82, s1 = 0.18 + t1 * 0.82, w0 = 70 * s0, w1 = 70 * s1;
+        const x0 = W / 2 + k * w0, x1 = W / 2 + k * w1;
+        b.fillStyle = ['#ff6b6b', '#4dabf7', '#da77f2', '#69db7c', '#ffd43b'][(r * 3 + k + 40) % 5]; b.globalAlpha = 0.11 + 0.08 * t1;
+        b.beginPath(); b.moveTo(x0, y0); b.lineTo(x0 + w0, y0); b.lineTo(x1 + w1, y1); b.lineTo(x1, y1); b.closePath(); b.fill();
+      }
+      b.globalAlpha = 1; b.strokeStyle = '#ffffff10'; b.lineWidth = 1;
+      for (let k = -cols; k <= cols; k++) { b.beginPath(); b.moveTo(W / 2 + k * 12.6, HZ); b.lineTo(W / 2 + k * 70, H); b.stroke(); }
+    }
+    c.drawImage(bgCache, 0, 0);
+    const beat0 = (songT % 0.6) / 0.6;
+    if (E.q < 2) {                                                         // haces de luz giratorios y bola disco
+      c.save(); c.globalCompositeOperation = 'lighter';
+      for (let k = 0; k < 4; k++) {
+        const ang = Math.sin(songT * 0.9 + k * 1.7) * 0.5, bx = 140 + k * 230, col = ['#ff6b6b', '#4dabf7', '#da77f2', '#69db7c'][k];
+        const lg = c.createLinearGradient(bx, 0, bx + Math.sin(ang) * 420, 420); lg.addColorStop(0, col + (beat0 < 0.25 ? '88' : '44')); lg.addColorStop(1, col + '00');
+        c.fillStyle = lg; c.beginPath(); c.moveTo(bx - 8, 0); c.lineTo(bx + 8, 0); c.lineTo(bx + Math.sin(ang) * 420 + 70, 420); c.lineTo(bx + Math.sin(ang) * 420 - 70, 420); c.closePath(); c.fill();
+      }
+      c.restore();
+    }
+    { const dg = c.createRadialGradient(W / 2, 40, 2, W / 2, 40, 34); dg.addColorStop(0, '#fff'); dg.addColorStop(0.5, '#bcd4ff'); dg.addColorStop(1, '#6a7bb0'); c.fillStyle = dg; c.beginPath(); c.arc(W / 2, 40, 26, 0, 7); c.fill();
+      c.fillStyle = '#ffffffaa'; for (let k = 0; k < 9; k++) { const a = songT * 2 + k * 0.7; c.fillRect(W / 2 + Math.cos(a) * 20 - 2, 40 + Math.sin(k * 2.1) * 20 - 2, 4, 4); } c.fillStyle = '#9aa'; c.fillRect(W / 2 - 1, 0, 2, 14); }
+    if (E.usingCam) E.drawFeed(c, 0.2);
+    const playing = E.state === 'play' || E.state === 'pause' || E.state === 'paused' || E.state === 'over';
+    if (playing) {
+      const beat = (songT % 0.6) / 0.6;
+      // linea de acierto
+      { const lg = c.createLinearGradient(LINE - 60, 0, LINE + 60, 0); lg.addColorStop(0, '#ffd43b00'); lg.addColorStop(0.5, '#ffd43b' + (beat < 0.3 ? '66' : '33')); lg.addColorStop(1, '#ffd43b00'); c.fillStyle = lg; c.fillRect(LINE - 60, 130, 120, 230);
+        c.fillStyle = '#fff6c9'; c.globalAlpha = 0.75 + 0.25 * (1 - beat); c.fillRect(LINE - 2, 130, 4, 230); c.globalAlpha = 1; }
+      c.strokeStyle = '#ffd43b66'; c.lineWidth = 2; c.strokeRect(LINE - WIN * SPEED, 130, WIN * 2 * SPEED, 230);
+      // tarjetas
+      cards.forEach((cd, k) => {
+        const x = LINE + (cd.t - songT) * SPEED; if (x < -80 || x > W + 80) return;
+        const col = STEP_COL[cd.p % STEP_COL.length], done = res.length && res.every(r => r[k]);
+        c.save(); c.globalAlpha = done ? 0.25 : 1; const cg = c.createLinearGradient(0, 150, 0, 340); cg.addColorStop(0, '#1d2347f2'); cg.addColorStop(1, '#0a0d1af2'); c.fillStyle = cg; c.strokeStyle = col; c.lineWidth = 3;
+        if (!done && Math.abs(x - LINE) < 70 && E.q < 3) { c.shadowColor = col; c.shadowBlur = 24; }
+        c.beginPath(); c.roundRect(x - 55, 150, 110, 190, 14); c.fill(); c.stroke(); c.shadowBlur = 0;
+        drawFigure(c, x, 255, 28, POSES[cd.p].id, col, 0.34);
+        c.restore();
+        c.font = '700 11px system-ui'; c.fillStyle = '#fff'; c.textAlign = 'center'; c.globalAlpha = done ? 0.3 : 1; c.fillText(POSES[cd.p].name, x, 334); c.globalAlpha = 1;
+      });
+      // siguiente pose en grande
+      const nx = cards.find(cd => cd.t + WIN > songT);
+      if (nx) E.bigText(POSES[nx.p].name, W / 2, 110, 30, STEP_COL[nx.p % STEP_COL.length]);
+      if (E.usingCam) for (let i = 0; i < E.N; i++) E.drawSkeleton(c, i, 3);
+      // marcador
+      for (let i = 0; i < E.N; i++) {
+        const x = 16 + i * 232, y = H - 78; E.panel(x, y, 222, 66);
+        c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(x, y, 7, 66, [12, 0, 0, 12]); c.fill();
+        c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = COLORS[i]; c.fillText(NAMES[i], x + 18, y + 19);
+        c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText(score[i], x + 18, y + 48);
+        if (combo[i] > 1) { c.textAlign = 'right'; c.font = '800 18px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('combo x' + combo[i], x + 210, y + 30); }
+        const done = res[i].filter(v => v).length;
+        c.fillStyle = '#ffffff22'; c.fillRect(x + 110, y + 52, 100, 5); c.fillStyle = COLORS[i]; c.fillRect(x + 110, y + 52, 100 * done / CARDS, 5);
+      }
+      c.save(); c.globalCompositeOperation = 'lighter'; for (const q of sparks) { c.globalAlpha = Math.min(1, q.t * 2); c.fillStyle = q.col; c.fillRect(q.x - 3, q.y - 3, 6, 6); } c.restore(); c.globalAlpha = 1;
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 22, q.col); c.globalAlpha = 1; }
+      if (!E.usingCam) { c.font = '700 13px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('Teclas: ' + POSES.map((p, k) => (k + 1) + '=' + p.name.toLowerCase()).join(' · '), W / 2, 30); }
+    }
+    if (E.state === 'over') E.ranking(score.map((s, i) => ({i, s})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' pts · ' + hits[r.i] + '/' + CARDS + ' · mejor combo ' + best[r.i]})), '¡FIN DEL BAILE!');
+  },
+  onKey(E, e) {
+    if (e.repeat) return;
+    let k = KB1.indexOf(e.code); if (k >= 0) { kbPose[0] = POSES[k].id; kbT[0] = 0.5; return; }
+    k = KB2.indexOf(e.code); if (k >= 0 && E.N > 1) { kbPose[1] = POSES[k].id; kbT[1] = 0.5; }
+  },
+});
+window.__baile = () => ({songT, cards: cards.map(c => POSES[c.p].id), score, res});
+</script>
+</body>
+</html>

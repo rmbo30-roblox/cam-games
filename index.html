@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Juegos con cámara</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;color:#e6edf3;font-family:system-ui,Segoe UI,sans-serif;background:radial-gradient(circle at 50% -10%,#2a3f85,#0a0d18 65%);display:flex;flex-direction:column;align-items:center}
+  header{text-align:center;padding:34px 16px 10px}
+  h1{margin:0;font-size:clamp(30px,6vw,56px);letter-spacing:3px;background:linear-gradient(90deg,#ffa94d,#ff6b6b,#da77f2,#4dabf7);-webkit-background-clip:text;color:transparent}
+  header p{margin:10px auto 0;max-width:680px;opacity:.85;line-height:1.55}
+  .tips{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:18px 16px 6px}
+  .tip{background:#ffffff12;border:1px solid #ffffff20;border-radius:999px;padding:7px 14px;font-size:13px}
+  main{width:min(1060px,96vw);padding:18px 0 40px}
+  h2{font-size:15px;letter-spacing:2px;text-transform:uppercase;opacity:.65;margin:26px 4px 12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}
+  .card{position:relative;display:flex;flex-direction:column;border-radius:18px;overflow:hidden;text-decoration:none;color:inherit;background:#101528;border:1px solid #ffffff1c;box-shadow:0 10px 30px #0008;transition:transform .15s,box-shadow .15s,border-color .15s}
+  .card:hover{transform:translateY(-5px) scale(1.01);box-shadow:0 18px 40px #000a;border-color:#ffffff55}
+  .art{height:170px;display:flex;align-items:center;justify-content:center;gap:6px;position:relative;overflow:hidden}
+  .art img{height:130px;filter:drop-shadow(0 8px 10px #0009)}
+  .art img.s{height:90px}
+  .body{padding:14px 16px 16px}
+  .body h3{margin:0 0 6px;font-size:21px}
+  .body p{margin:0 0 12px;font-size:14px;line-height:1.5;opacity:.82;min-height:62px}
+  .meta{display:flex;flex-wrap:wrap;gap:7px}
+  .b{font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px;background:#ffffff14}
+  .b.easy{background:#2b8a3e55;color:#8ce99a}.b.mid{background:#e6770055;color:#ffd8a8}.b.hard{background:#c9252555;color:#ffa8a8}
+  .card.soon{opacity:.45;pointer-events:none;filter:grayscale(.6)}
+  .sky{background:linear-gradient(#4aa3ff,#a8e0ff)}
+  .night{background:linear-gradient(#16224f,#5b2a74 60%,#e5645f)}
+  .dojo{background:linear-gradient(#2a1230,#4a1d2c)}
+  .wallbg{background:#3a4152 url(assets/tile_brick.png) 0 0/60px 60px}
+  .stage{background:linear-gradient(#26104a,#0d0820)}
+  .soonart{background:linear-gradient(135deg,#1a2036,#2b2150);font-size:60px;display:flex;align-items:center;justify-content:center}
+  footer{opacity:.5;font-size:12px;padding:0 16px 28px;text-align:center}
+</style>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<header>
+  <h1>JUEGOS CON CÁMARA</h1>
+  <p>Juega con el cuerpo: salta, agáchate y mueve los brazos frente a la cámara. Hasta 4 jugadores a la vez. Todos los juegos tienen también modo teclado o ratón.</p>
+  <div class="tips">
+    <span class="tip">📏 Colócate a 2–3 m de la cámara</span>
+    <span class="tip">💡 Con buena luz y de frente</span>
+    <span class="tip">🧍 Que se vean hombros y brazos</span>
+    <span class="tip">🔎 Cada juego tiene «Probar cámara»</span>
+  </div>
+</header>
+<main>
+  <h2>Fáciles y para todos</h2>
+  <div class="grid">
+    <a class="card" href="fruta.html">
+      <div class="art dojo"><img src="assets/fruit_apple.png" alt=""><img class="s" src="assets/fruit_melon.png" alt=""><img class="s" src="assets/fruit_bomb.png" alt=""></div>
+      <div class="body"><h3>Ninja de frutas</h3><p>Corta la fruta con las manos como una espada y esquiva las bombas. 60 segundos y combos.</p>
+        <div class="meta"><span class="b easy">Fácil</span><span class="b">👥 1–4</span><span class="b">🖱 ratón</span></div></div>
+    </a>
+    <a class="card" href="muro.html">
+      <div class="art wallbg"><img src="assets/player_yellow_idle.png" alt=""></div>
+      <div class="body"><h3>Esquiva muros</h3><p>Un muro se acerca con un hueco con forma de pose. ¡Colócate a tiempo para pasar por él!</p>
+        <div class="meta"><span class="b easy">Fácil</span><span class="b">👥 1–4</span><span class="b">⌨ teclado</span></div></div>
+    </a>
+    <a class="card" href="simon.html">
+      <div class="art stage"><img src="assets/player_blue_jump.png" alt=""><img src="assets/player_green_idle.png" alt=""></div>
+      <div class="body"><h3>Simón dice</h3><p>Memoriza la secuencia de poses y repítela. Cada ronda añade una más. ¡Ideal para fiestas!</p>
+        <div class="meta"><span class="b easy">Fácil</span><span class="b">👥 1–4</span><span class="b">⌨ teclado</span></div></div>
+    </a>
+  </div>
+
+  <h2>Aventura y carreras</h2>
+  <div class="grid">
+    <a class="card" href="mario.html">
+      <div class="art sky"><img src="assets/boss_0.png" style="height:150px" alt=""><img class="s" src="assets/enemy_hongo_0.png" alt=""></div>
+      <div class="body"><h3>Cam Bros</h3><p>Plataformas de scroll lateral con enemigos, estrellas, jefe final y tres mundos. Cooperativo o pantalla dividida.</p>
+        <div class="meta"><span class="b mid">Medio</span><span class="b">👥 1–4</span><span class="b">🖥 pantalla dividida</span></div></div>
+    </a>
+    <a class="card" href="corredor.html">
+      <div class="art night"><img src="assets/player_red_run2.png" alt=""><img class="s" src="assets/obst_crate.png" alt=""></div>
+      <div class="body"><h3>Corredor</h3><p>Corre sin parar: salta las cajas y agáchate bajo las vigas. Modo cuerpo o modo brazos (para jugar sentado).</p>
+        <div class="meta"><span class="b mid">Medio</span><span class="b">👥 1–4</span><span class="b">💪 modo brazos</span></div></div>
+    </a>
+  </div>
+
+  <h2>Deporte y ritmo</h2>
+  <div class="grid">
+    <a class="card" href="aviones.html">
+      <div class="art soonart">✈️</div>
+      <div class="body"><h3>Aviones</h3><p>Pilota tu avioneta inclinándote, derriba enemigos, recoge mejoras y lanza bombas con los brazos arriba. ¡Jefe final!</p>
+        <div class="meta"><span class="b mid">Medio</span><span class="b">👥 1–4</span><span class="b">⌨ teclado</span></div></div>
+    </a>
+    <a class="card" href="boxeo.html">
+      <div class="art soonart">🥊</div>
+      <div class="body"><h3>Boxeo</h3><p>Esquiva los golpes inclinándote o agachándote y contraataca con los brazos cuando el rival quede abierto.</p>
+        <div class="meta"><span class="b mid">Medio</span><span class="b">👥 1–4</span><span class="b">⌨ teclado</span></div></div>
+    </a>
+    <a class="card" href="baile.html">
+      <div class="art soonart">💃</div>
+      <div class="body"><h3>Baile</h3><p>Las poses llegan al ritmo de la música: haz cada una justo cuando cruce la línea y encadena combos.</p>
+        <div class="meta"><span class="b easy">Fácil</span><span class="b">👥 1–4</span><span class="b">⌨ teclado</span></div></div>
+    </a>
+    <a class="card" href="penaltis.html">
+      <div class="art soonart">⚽</div>
+      <div class="body"><h3>Penaltis</h3><p>Sé el portero: lánzate a izquierda o derecha para parar. ¡Cuidado, el pateador a veces engaña!</p>
+        <div class="meta"><span class="b easy">Fácil</span><span class="b">👥 1–4</span><span class="b">⌨ teclado</span></div></div>
+    </a>
+  </div>
+</main>
+<footer>Servidor local · si algo no carga, recarga con Ctrl+F5</footer>
+</body>
+</html>

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Simón dice</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {POSES, features, matchPose, drawFigure} from './poses.js?v=14';
+
+const KB1 = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'], KB2 = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY'];
+const STEP_COL = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#4dabf7', '#da77f2'];
+let bgCache = null, seq = [], phase = 'intro', ph = 0, showIdx = 0, showT = 0, round = 0, alive = [], lives = [], score = [], step = [], stepT = [], hold = [], doneRound = [], kbPose = [], kbT = [], pops = [], flash = 0, banner = '', bannerT = 0;
+
+const idx = id => POSES.findIndex(p => p.id === id);
+function newSeq(grow) {
+  if (!grow) seq = [];
+  seq.push(Math.floor(Math.random() * POSES.length));
+}
+function startShow(E) {
+  phase = 'show'; showIdx = 0; showT = 0; banner = 'Ronda ' + (round + 1) + ' · mira con atención'; bannerT = 1.4;
+}
+function startPlay(E) {
+  phase = 'play'; step = Array(E.N).fill(0); stepT = Array(E.N).fill(0); hold = Array(E.N).fill(0);
+  doneRound = alive.map(a => !a); banner = '¡Tu turno! Repite la secuencia'; bannerT = 1.6;
+}
+const limit = () => Math.max(3.2, 6 - round * 0.25);
+
+const E = createEngine({
+  title: 'Simón dice',
+  desc: 'Mira la secuencia de poses que muestra la figura y <b>repítela en el mismo orden</b>, manteniendo cada pose medio segundo.<br>Cada ronda añade una pose más. Tienes 2 vidas: si te quedas sin tiempo en una pose, pierdes una. ¡Gana quien aguante más rondas!<br>Con teclado: <b>1-6</b> (J1) y <b>Q W E R T Y</b> (J2) eligen la pose.',
+  music: 'dusk', maxPlayers: 4, kbMax: 2, kbLabel: 'Teclado (J1: 1-6 · J2: QWERTY)',
+  hint: 'Después: repite las poses que te muestre la figura',
+  start(E) {
+    const n = E.N; round = 0; pops = []; flash = 0;
+    alive = Array(n).fill(true); lives = Array(n).fill(2); score = Array(n).fill(0);
+    step = Array(n).fill(0); stepT = Array(n).fill(0); hold = Array(n).fill(0); doneRound = Array(n).fill(false); kbPose = Array(n).fill(null); kbT = Array(n).fill(0);
+    newSeq(false); startShow(E);
+  },
+  update(E, dt) {
+    flash = Math.max(0, flash - dt * 2); bannerT = Math.max(0, bannerT - dt); ph += dt;
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    for (let i = 0; i < E.N; i++) if (kbT[i] > 0) { kbT[i] -= dt; if (kbT[i] <= 0) kbPose[i] = null; }
+    if (phase === 'show') {
+      showT += dt;
+      const slot = 1.25;                                   // cada pose se muestra 1.25 s
+      const k = Math.floor(showT / slot);
+      if (k !== showIdx && k < seq.length) { showIdx = k; sfx.note(seq[k]); }
+      if (showT === dt) sfx.note(seq[0]);
+      if (showT >= seq.length * slot + 0.4) startPlay(E);
+      return;
+    }
+    if (phase === 'play') {
+      for (let i = 0; i < E.N; i++) {
+        if (!alive[i] || doneRound[i]) continue;
+        const target = POSES[seq[step[i]]].id;
+        const m = E.usingCam ? matchPose(target, features(E, i)) : kbPose[i] === target;
+        hold[i] = m ? hold[i] + dt : 0;
+        stepT[i] += dt;
+        if (hold[i] >= 0.5) {                               // pose correcta
+          step[i]++; hold[i] = 0; stepT[i] = 0; score[i] += 10 * (round + 1); sfx.coin();
+          pops.push({x: 100 + i * 200, y: 420, t: 0.9, txt: '✔', col: COLORS[i]});
+          if (step[i] >= seq.length) { doneRound[i] = true; score[i] += 50; pops.push({x: 100 + i * 200, y: 380, t: 1.2, txt: '+50 ronda', col: COLORS[i]}); }
+        } else if (stepT[i] > limit()) {                    // se acabó el tiempo en este paso
+          lives[i]--; stepT[i] = 0; hold[i] = 0; flash = 0.6; sfx.hurt();
+          if (lives[i] <= 0) { alive[i] = false; doneRound[i] = true; }
+        }
+      }
+      const left = alive.filter(a => a).length;
+      if (left === 0 || (E.N > 1 && left <= 1)) { E.over(); sfx.clear(); return; }   // todos eliminados, o queda un único superviviente
+      if (alive.every((a, i) => !a || doneRound[i])) {      // todos los vivos acabaron la ronda
+        round++; newSeq(true); sfx.star(); phase = 'between'; showT = 0; banner = '¡Ronda superada!'; bannerT = 1.2;
+      }
+      return;
+    }
+    if (phase === 'between') { showT += dt; if (showT > 1.3) startShow(E); }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#1d0b3d'); g.addColorStop(1, '#0a0618'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      // cortinas con pliegues
+      for (const side of [0, 1]) { const x0 = side ? W - 170 : 0; for (let k = 0; k < 8; k++) { const kg = b.createLinearGradient(x0 + k * 21, 0, x0 + k * 21 + 21, 0); kg.addColorStop(0, '#5a0f2a'); kg.addColorStop(0.5, '#a3194a'); kg.addColorStop(1, '#4a0b22'); b.fillStyle = kg; b.fillRect(x0 + k * 21, 0, 21, H); }
+        const sh = b.createLinearGradient(side ? W - 170 : 170, 0, side ? W : 0, 0); sh.addColorStop(0, '#0000'); sh.addColorStop(1, '#0008'); b.fillStyle = sh; b.fillRect(x0, 0, 170, H); }
+      b.fillStyle = '#7a1233'; b.fillRect(0, 0, W, 40); b.fillStyle = '#ffd43b'; b.fillRect(0, 36, W, 4);          // cenefa
+      // luces del marco
+      for (let x = 20; x < W; x += 36) { b.fillStyle = ['#ffd43b', '#ff6b6b', '#4dabf7'][(x / 36) % 3 | 0]; b.beginPath(); b.arc(x, 20, 5, 0, 7); b.fill(); }
+      // suelo del escenario + plataforma circular
+      g = b.createLinearGradient(0, 400, 0, H); g.addColorStop(0, '#3a2058'); g.addColorStop(1, '#150b2a'); b.fillStyle = g; b.fillRect(170, 400, W - 340, H - 400);
+      b.strokeStyle = '#ffffff12'; b.lineWidth = 2; for (let k = -6; k <= 6; k++) { b.beginPath(); b.moveTo(W / 2 + k * 30, 400); b.lineTo(W / 2 + k * 120, H); b.stroke(); }
+      const pg = b.createRadialGradient(W / 2, 462, 10, W / 2, 462, 200); pg.addColorStop(0, '#c9a7ff55'); pg.addColorStop(1, '#c9a7ff00'); b.fillStyle = pg; b.beginPath(); b.ellipse(W / 2, 462, 230, 48, 0, 0, 7); b.fill();
+      b.strokeStyle = '#e5d4ff'; b.lineWidth = 3; b.beginPath(); b.ellipse(W / 2, 462, 190, 36, 0, 0, 7); b.stroke(); b.strokeStyle = '#c9a7ff77'; b.lineWidth = 8; b.beginPath(); b.ellipse(W / 2, 462, 200, 40, 0, 0, 7); b.stroke();
+    }
+    c.drawImage(bgCache, 0, 0);
+    c.save(); c.globalCompositeOperation = 'lighter'; const cone = c.createLinearGradient(0, 0, 0, 470); cone.addColorStop(0, '#fff6d855'); cone.addColorStop(1, '#fff6d808'); c.fillStyle = cone;
+    c.beginPath(); c.moveTo(W / 2 - 30, 0); c.lineTo(W / 2 + 30, 0); c.lineTo(W / 2 + 230, 462); c.lineTo(W / 2 - 230, 462); c.closePath(); c.fill(); c.restore();
+    if (E.usingCam) E.drawFeed(c, 0.22);
+    const playing = E.state === 'play' || E.state === 'pause' || E.state === 'paused' || E.state === 'over';
+    if (playing) {
+      // figura central
+      if (phase === 'show' && seq.length) {
+        const slot = 1.25, k = Math.min(seq.length - 1, Math.floor(showT / slot)), inSlot = (showT % slot) / slot;
+        if (showT < seq.length * slot) {
+          const col = STEP_COL[seq[k] % STEP_COL.length];
+          c.save(); c.globalAlpha = 0.35 + 0.65 * Math.min(1, inSlot * 6, (1 - inSlot) * 6 + 0.35); c.shadowColor = col; c.shadowBlur = 40;
+          drawFigure(c, W / 2, 300, 96, POSES[seq[k]].id, col, 0.34); c.restore();
+          E.bigText(POSES[seq[k]].name, W / 2, 470, 34, col);
+          E.bigText((k + 1) + ' / ' + seq.length, W / 2, 112, 26, '#fff');
+        }
+      } else if (phase === 'play') {
+        E.bigText('¡Repite la secuencia!', W / 2, 90, 36, '#ffd43b');
+        // pista: a mitad de tiempo aparece la figura tenue
+        for (let i = 0; i < E.N; i++) {
+          if (!alive[i] || doneRound[i]) continue;
+          if (stepT[i] > limit() * 0.55) {
+            c.save(); c.globalAlpha = 0.28; drawFigure(c, 150 + i * 220, 300, 52, POSES[seq[step[i]]].id, COLORS[i], 0.34); c.restore();
+          }
+        }
+        if (E.usingCam) for (let i = 0; i < E.N; i++) if (alive[i]) E.drawSkeleton(c, i, 4);
+      } else if (phase === 'between') {
+        E.bigText('¡Ronda superada!', W / 2, 270, 50, '#69db7c');
+      }
+      if (bannerT > 0) { c.globalAlpha = Math.min(1, bannerT * 2); E.bigText(banner, W / 2, 160, 28, '#cbd5e1'); c.globalAlpha = 1; }
+      // tarjetas
+      for (let i = 0; i < E.N; i++) {
+        const x = 16 + i * 232, y = H - 78; E.panel(x, y, 222, 66);
+        c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(x, y, 7, 66, [12, 0, 0, 12]); c.fill();
+        c.globalAlpha = alive[i] ? 1 : 0.4; c.textAlign = 'left';
+        c.font = '700 12px system-ui'; c.fillStyle = COLORS[i]; c.fillText(NAMES[i], x + 18, y + 19);
+        c.font = '800 22px system-ui'; c.fillStyle = '#fff'; c.fillText(score[i], x + 18, y + 44);
+        c.font = '16px system-ui'; c.textAlign = 'right'; c.fillStyle = '#ff6b81'; c.fillText('♥'.repeat(Math.max(0, lives[i])) + '♡'.repeat(2 - Math.max(0, lives[i])), x + 210, y + 20);
+        // progreso de la secuencia: un punto por pose
+        for (let k = 0; k < seq.length; k++) {
+          const done = phase === 'play' ? k < step[i] : false;
+          c.fillStyle = done ? COLORS[i] : '#ffffff33'; c.beginPath(); c.arc(x + 100 + k * 14, y + 50, 4.5, 0, 7); c.fill();
+        }
+        if (phase === 'play' && alive[i] && !doneRound[i]) {        // barra de tiempo del paso
+          c.fillStyle = '#ffffff22'; c.fillRect(x + 100, y + 56, 100, 4); c.fillStyle = stepT[i] > limit() * 0.7 ? '#ff6b6b' : '#69db7c'; c.fillRect(x + 100, y + 56, 100 * clamp(1 - stepT[i] / limit(), 0, 1), 4);
+        }
+        c.globalAlpha = 1;
+      }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 24, q.col); c.globalAlpha = 1; }
+      if (flash > 0) { c.fillStyle = `rgba(255,70,70,${flash * 0.4})`; c.fillRect(0, 0, W, H); }
+      if (!E.usingCam && phase === 'play') { c.font = '700 14px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('Teclas: ' + POSES.map((p, k) => (k + 1) + '=' + p.name.toLowerCase()).join(' · '), W / 2, 30); }
+    }
+    if (E.state === 'over') E.ranking(score.map((s, i) => ({i, s})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' pts'})), '¡FIN! Rondas: ' + round);
+  },
+  onKey(E, e) {
+    if (e.repeat) return;
+    let k = KB1.indexOf(e.code); if (k >= 0) { kbPose[0] = POSES[k].id; kbT[0] = 1.2; return; }
+    k = KB2.indexOf(e.code); if (k >= 0 && E.N > 1) { kbPose[1] = POSES[k].id; kbT[1] = 1.2; }
+  },
+});
+window.__simon = () => ({seq, phase, round, alive, lives, score, step, doneRound, ids: seq.map(k => POSES[k].id)});
+</script>
+</body>
+</html>

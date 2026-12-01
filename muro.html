@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Esquiva muros</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {POSES, poseById, features, matchPose, drawFigure} from './poses.js?v=14';
+
+const KB1 = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'], KB2 = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY'];
+let bgCache = null, wall = null, alive = [], lives = [], score = [], streak = [], hold = [], kbPose = [], kbT = [], passed = 0, res = null, flash = 0, lastPose = null, pops = [];
+
+function buildWall(pose) {
+  const c = document.createElement('canvas'); c.width = 960; c.height = 540; const g = c.getContext('2d');
+  g.fillStyle = '#3b4252'; g.fillRect(0, 0, 960, 540);
+  let rnd = 99; const R = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647;
+  for (let y = 0, r = 0; y < 540; y += 54, r++) {
+    for (let x = -(r % 2) * 60; x < 960; x += 120) {
+      const l = 52 + R() * 14; g.fillStyle = `hsl(${218 + R() * 10},12%,${l}%)`; g.fillRect(x + 2, y + 2, 116, 50);
+      g.fillStyle = '#ffffff22'; g.fillRect(x + 2, y + 2, 116, 4); g.fillRect(x + 2, y + 2, 4, 50);       // luz arriba/izquierda
+      g.fillStyle = '#00000044'; g.fillRect(x + 2, y + 48, 116, 4); g.fillRect(x + 114, y + 2, 4, 50);      // sombra abajo/derecha
+    }
+  }
+  const vg = g.createRadialGradient(480, 270, 120, 480, 270, 620); vg.addColorStop(0, '#0000'); vg.addColorStop(1, '#0007'); g.fillStyle = vg; g.fillRect(0, 0, 960, 540);
+  g.strokeStyle = '#ffd43b'; g.lineWidth = 12; g.strokeRect(6, 6, 948, 528); g.strokeStyle = '#fff6c9'; g.lineWidth = 3; g.strokeRect(10, 10, 940, 520);
+  drawFigure(g, 480, 318, 112, pose.id, '#ffd43bcc', 0.62);            // halo del hueco
+  g.globalCompositeOperation = 'destination-out';
+  drawFigure(g, 480, 318, 112, pose.id, '#000', 0.46);                  // hueco
+  g.globalCompositeOperation = 'source-over';
+  return c;
+}
+function newWall() {
+  let p; do { p = POSES[Math.floor(Math.random() * POSES.length)]; } while (lastPose && p.id === lastPose && POSES.length > 1);
+  lastPose = p.id;
+  wall = {pose: p, z: 0, dur: Math.max(2.7, 5.4 - 0.16 * passed), cv: buildWall(p), judged: false};
+  hold = hold.map(() => 0);
+}
+
+const E = createEngine({
+  title: 'Esquiva muros',
+  desc: 'Un muro se acerca con un <b>hueco con forma de pose</b>. Colócate en esa pose <b>antes de que llegue</b> y mantenla.<br>Cada fallo cuesta una vida (3 vidas). Cada vez va más rápido. ¡Varios jugadores a la vez, cada uno con su propia pose!<br>Con teclado: <b>1-6</b> (J1) y <b>Q W E R T Y</b> (J2) eligen la pose.',
+  music: 'boss', maxPlayers: 4, kbMax: 2, kbLabel: 'Teclado (J1: 1-6 · J2: QWERTY)', hidePreview: true,
+  hint: 'Después: copia la pose del hueco antes de que llegue el muro',
+  start(E) {
+    const n = E.N; passed = 0; res = null; flash = 0; pops = []; lastPose = null;
+    alive = Array(n).fill(true); lives = Array(n).fill(3); score = Array(n).fill(0); streak = Array(n).fill(0);
+    hold = Array(n).fill(0); kbPose = Array(n).fill(null); kbT = Array(n).fill(0);
+    newWall();
+  },
+  update(E, dt) {
+    flash = Math.max(0, flash - dt * 2);
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    for (let i = 0; i < E.N; i++) { if (kbT[i] > 0) { kbT[i] -= dt; if (kbT[i] <= 0) kbPose[i] = null; } }
+    if (res) {                                         // muestra el resultado y pasa al siguiente muro
+      res.t -= dt;
+      if (res.t <= 0) { res = null; if (alive.every(a => !a)) { E.over(); sfx.over(); return; } newWall(); }
+      return;
+    }
+    wall.z += dt / wall.dur;
+    for (let i = 0; i < E.N; i++) {
+      if (!alive[i]) continue;
+      const m = E.usingCam ? matchPose(wall.pose.id, features(E, i)) : kbPose[i] === wall.pose.id;
+      hold[i] = m ? hold[i] + dt : 0;
+    }
+    if (wall.z >= 1) {                                 // llega el muro: se evalúa a cada jugador
+      const oks = [];
+      for (let i = 0; i < E.N; i++) {
+        if (!alive[i]) { oks.push(null); continue; }
+        const ok = hold[i] >= 0.22; oks.push(ok);
+        if (ok) { streak[i]++; const pts = 100 + Math.round((5.4 - wall.dur) * 25) + Math.min(100, (streak[i] - 1) * 20); score[i] += pts; pops.push({x: 150 + i * 220, y: 470, t: 1.1, txt: '+' + pts, col: COLORS[i]}); }
+        else { streak[i] = 0; lives[i]--; if (lives[i] <= 0) alive[i] = false; }
+      }
+      if (oks.some(o => o === true)) sfx.coin();
+      if (oks.some(o => o === false)) { sfx.boom(); flash = 0.8; }
+      passed++; res = {t: 1.1, oks}; wall.judged = true;
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      const cx = W / 2, cy = H * 0.5; b.fillStyle = '#05060f'; b.fillRect(0, 0, W, H);
+      const quad = (pts, col) => { b.fillStyle = col; b.beginPath(); b.moveTo(...pts[0]); pts.slice(1).forEach(p => b.lineTo(...p)); b.closePath(); b.fill(); };
+      const O = [[0, 0], [W, 0], [W, H], [0, H]], I = O.map(([x, y]) => [cx + (x - cx) * 0.1, cy + (y - cy) * 0.1]);
+      let g = b.createLinearGradient(0, 0, 0, cy); g.addColorStop(0, '#1b1f3d'); g.addColorStop(1, '#0a0c1a'); quad([O[0], O[1], I[1], I[0]], g);        // techo
+      g = b.createLinearGradient(0, H, 0, cy); g.addColorStop(0, '#2a1a55'); g.addColorStop(1, '#0a0c1a'); quad([O[3], O[2], I[2], I[3]], g);              // suelo
+      g = b.createLinearGradient(0, 0, cx, 0); g.addColorStop(0, '#171b36'); g.addColorStop(1, '#090b18'); quad([O[0], O[3], I[3], I[0]], g);
+      g = b.createLinearGradient(W, 0, cx, 0); g.addColorStop(0, '#171b36'); g.addColorStop(1, '#090b18'); quad([O[1], O[2], I[2], I[1]], g);
+      // anillos de neon: espaciado en perspectiva
+      for (let k = 0; k < 14; k++) { const t = Math.pow(k / 14, 2.1), sc = 1 - t * 0.9; const col = ['#4dabf7', '#da77f2'][k % 2];
+        b.strokeStyle = col; b.globalAlpha = 0.14 + 0.5 * t; b.lineWidth = 1.5 + 5 * (1 - t); b.strokeRect(cx - W / 2 * sc, cy - H / 2 * sc, W * sc, H * sc); }
+      b.globalAlpha = 1; b.strokeStyle = '#ffffff16'; b.lineWidth = 2;
+      for (let k = -6; k <= 6; k++) { b.beginPath(); b.moveTo(cx + k * 14, cy + 20); b.lineTo(cx + k * 190, H); b.stroke(); }
+      const gl = b.createRadialGradient(cx, cy, 0, cx, cy, 240); gl.addColorStop(0, '#9b7bff55'); gl.addColorStop(1, '#9b7bff00'); b.fillStyle = gl; b.fillRect(0, 0, W, H);
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) { E.drawFeed(c, 0.55); }
+    if (E.state === 'play' || E.state === 'pause' || E.state === 'paused' || E.state === 'over') {
+      // el jugador se ve a sí mismo: esqueleto en su color + aro verde cuando acierta la pose
+      if (E.usingCam) for (let i = 0; i < E.N; i++) {
+        if (!alive[i]) continue; E.drawSkeleton(c, i, 5);
+        const f = features(E, i), ok = wall && matchPose(wall.pose.id, f), t = E.T[i];
+        if (t.present && t.lm && t.lm[0]) {
+          const x = (1 - t.lm[0].x) * W, y = t.lm[0].y * H;
+          c.strokeStyle = ok ? '#69db7c' : '#ffffff55'; c.lineWidth = ok ? 6 : 3; c.beginPath(); c.arc(x, y, 30 + Math.min(14, hold[i] * 40), 0, 7); c.stroke();
+        }
+      }
+      // muro
+      if (wall) {
+        const p = clamp(wall.z, 0, 1.0), sc = 0.1 + 0.9 * Math.pow(p, 1.7);
+        const grow = res ? 1 + (1.1 - res.t) * 0.9 : 1, alpha = res ? clamp(res.t / 0.5, 0, 1) : 1;
+        c.save(); c.globalAlpha = alpha; c.translate(W / 2, H * 0.5); c.scale(sc * grow, sc * grow); c.translate(-W / 2, -H * 0.5);
+        c.shadowColor = '#000'; c.shadowBlur = 30; c.drawImage(wall.cv, 0, 0); c.restore();
+        // cabecera: nombre de la pose y tiempo restante
+        E.bigText('¡' + wall.pose.name + '!', W / 2, 52, 44, '#ffd43b');
+        const w2 = 360, x0 = W / 2 - w2 / 2;
+        c.fillStyle = '#ffffff22'; c.fillRect(x0, 66, w2, 8); c.fillStyle = p > 0.75 ? '#ff6b6b' : '#69db7c'; c.fillRect(x0, 66, w2 * (1 - Math.min(1, wall.z)), 8);
+        if (!E.usingCam) { c.font = '700 15px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('Tecla de esta pose: J1 [' + wall.pose.key + ']  ·  J2 [' + 'QWERTY'[POSES.indexOf(wall.pose)] + ']', W / 2, 96); }
+      }
+      // tarjetas de jugador
+      for (let i = 0; i < E.N; i++) {
+        const x = 16 + i * 196; E.panel(x, H - 66, 186, 54);
+        c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(x, H - 66, 7, 54, [12, 0, 0, 12]); c.fill();
+        c.globalAlpha = alive[i] ? 1 : 0.4;
+        c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillText(NAMES[i], x + 18, H - 49);
+        c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText(score[i], x + 18, H - 22);
+        c.font = '17px system-ui'; c.textAlign = 'right'; c.fillStyle = '#ff6b81'; c.fillText('♥'.repeat(Math.max(0, lives[i])) + '♡'.repeat(3 - Math.max(0, lives[i])), x + 176, H - 46);
+        if (streak[i] > 1) { c.font = '800 14px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('racha ' + streak[i], x + 176, H - 22); }
+        c.globalAlpha = 1;
+      }
+      if (res) res.oks.forEach((ok, i) => { if (ok === null) return; E.bigText(ok ? '¡BIEN!' : '¡FALLO!', 150 + i * 220, H * 0.5 - 20, 40, ok ? '#69db7c' : '#ff6b6b'); });
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 26, q.col); c.globalAlpha = 1; }
+      if (flash > 0) { c.fillStyle = `rgba(255,70,70,${flash * 0.45})`; c.fillRect(0, 0, W, H); }
+    }
+    if (E.state === 'over') E.ranking(score.map((s, i) => ({i, s})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' pts'})), '¡FIN! Muros superados: ' + passed);
+  },
+  onKey(E, e) {
+    if (e.repeat) return;
+    let k = KB1.indexOf(e.code); if (k >= 0 && E.N > 0) { kbPose[0] = POSES[k].id; kbT[0] = 1.2; return; }
+    k = KB2.indexOf(e.code); if (k >= 0 && E.N > 1) { kbPose[1] = POSES[k].id; kbT[1] = 1.2; }
+  },
+});
+window.__muro = () => ({wall, alive, lives, score, hold, res, passed});
+</script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Boxeo</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {IMG, loadSprites} from './sprites.js?v=14';
+loadSprites(['boxer_normal', 'boxer_open', 'boxer_hit', 'glove']);
+
+const BOX = {x: 340, y: 120, w: 280, h: 320};
+const KB = [{l: 'ArrowLeft', r: 'ArrowRight', d: 'ArrowDown', p: 'Space'}, {l: 'KeyA', r: 'KeyD', d: 'KeyS', p: 'KeyF'}];
+const keys = {}, kbHit = [false, false];
+addEventListener('keydown', e => { if (!e.repeat) { keys[e.code] = true; KB.forEach((k, i) => { if (e.code === k.p) kbHit[i] = true; }); } });
+addEventListener('keyup', e => { keys[e.code] = false; });
+let lives = [], score = [], dodgeT = [], cool = [], prev = [], pops = [], flash = 0, hp = 100, round = 1, state = 'wait', st = 0, punch = null, timeLeft = 90, hitT = 0, shake = 0, bgCache = null;
+const WIND = () => Math.max(0.55, 0.95 - (round - 1) * 0.1);
+
+function nextPunch() {
+  state = 'wait'; st = 0; punch = null;
+}
+function startPunch() {
+  const k = ['L', 'R', 'H'][Math.floor(Math.random() * 3)];
+  punch = {k, wind: WIND(), acted: []}; state = 'wind'; st = 0; sfx.note(k === 'H' ? 4 : 1);
+}
+const E = createEngine({
+  title: 'Boxeo',
+  desc: 'El rival lanza golpes: <b>inclínate al lado contrario</b> del puño (o <b>agáchate</b> si viene por arriba) para esquivar.<br>Tras fallar, queda abierto: ¡<b>golpea con las manos</b> hacia él! Tienes 3 vidas y 90 segundos.<br>Con teclado: <b>← → ↓ y Espacio</b> (J1) · <b>A D S y F</b> (J2).',
+  music: 'runner', maxPlayers: 4, kbMax: 2, kbLabel: 'Teclado (J1: ← → ↓ Espacio · J2: A D S F)',
+  hint: 'Después: esquiva inclinándote y golpea cuando el rival quede abierto',
+  start(E) {
+    const n = E.N; lives = Array(n).fill(3); score = Array(n).fill(0); dodgeT = Array(n).fill(0); cool = Array(n * 2).fill(0);
+    prev = Array(n * 2).fill(null); pops = []; flash = 0; hp = 100; round = 1; timeLeft = 90; hitT = 0; shake = 0; nextPunch(); st = -0.6;
+  },
+  update(E, dt) {
+    timeLeft -= dt; st += dt; flash = Math.max(0, flash - dt * 2.5); hitT = Math.max(0, hitT - dt); shake = Math.max(0, shake - dt * 3);
+    pops.forEach(q => { q.t -= dt; q.y -= 45 * dt; }); pops = pops.filter(q => q.t > 0);
+    if (timeLeft <= 0 || lives.every(l => l <= 0)) { E.over(); sfx.clear(); return; }
+    // estado de cada jugador: lado de inclinacion y agachado
+    const lean = [], duck = [], punchNow = [];
+    for (let i = 0; i < E.N; i++) {
+      let L = 0, D = false;
+      if (E.usingCam) {
+        const t = E.T[i];
+        if (t && t.present && t.cx != null) { L = (t.x - t.cx) / Math.max(0.05, t.swFrac * 1.25); D = !!t.duck; }
+      } else { const k = KB[i] || KB[0]; L = (keys[k.r] ? 1 : 0) - (keys[k.l] ? 1 : 0); D = !!keys[k.d]; }
+      lean[i] = L; duck[i] = D;
+      // golpe: mano rapida dentro del cuadro del rival (camara) o tecla
+      let hits = 0;
+      if (E.usingCam) {
+        ['R', 'L'].forEach((s, h) => {
+          const idx = i * 2 + h, p = E.hand(i, s); cool[idx] = Math.max(0, cool[idx] - dt);
+          if (p && prev[idx]) {
+            const sp = Math.hypot(p.x - prev[idx].x, p.y - prev[idx].y) / dt;
+            if (sp > 500 && cool[idx] <= 0 && p.x > BOX.x && p.x < BOX.x + BOX.w && p.y > BOX.y && p.y < BOX.y + BOX.h) { hits++; cool[idx] = 0.4; }
+          }
+          prev[idx] = p;
+        });
+      } else if (kbHit[i]) hits = 1;
+      kbHit[i] = false; punchNow[i] = hits;
+      dodgeT[i] = Math.max(0, dodgeT[i] - dt);
+    }
+    // maquina del rival
+    if (state === 'wait') { if (st > 0.9) startPunch(); }
+    else if (state === 'wind') {
+      if (st >= punch.wind) {
+        for (let i = 0; i < E.N; i++) {
+          if (lives[i] <= 0) continue;
+          const ok = punch.k === 'L' ? lean[i] > 0.4 : punch.k === 'R' ? lean[i] < -0.4 : duck[i];
+          if (ok) { score[i] += 5; sfx.coin(); pops.push({x: 100 + i * 220, y: 440, t: 0.8, txt: '+5 esquivado', col: COLORS[i]}); }
+          else { lives[i]--; flash = 0.5; shake = 1; sfx.hurt(); pops.push({x: 100 + i * 220, y: 440, t: 0.9, txt: '¡Golpe!', col: '#ff6b6b'}); }
+        }
+        state = 'open'; st = 0;
+      }
+    } else if (state === 'open') {
+      for (let i = 0; i < E.N; i++) if (punchNow[i] && lives[i] > 0) {
+        score[i] += 10; hp -= 7; hitT = 0.25; sfx.slice(); pops.push({x: BOX.x + 40 + Math.random() * 200, y: BOX.y + 60 + Math.random() * 120, t: 0.7, txt: '+10', col: COLORS[i]});
+      }
+      if (hp <= 0) {
+        hp = 100; round++; sfx.star(); score = score.map((s, i) => lives[i] > 0 ? s + 30 : s);
+        pops.push({x: E.W / 2, y: 90, t: 1.6, txt: '¡K.O.! Siguiente rival', col: '#ffd43b'}); nextPunch(); st = -0.8; return;
+      }
+      if (st > 1.1) nextPunch();
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let rnd = 4242; const R = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647;
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0b0716'); g.addColorStop(0.55, '#20123a'); g.addColorStop(1, '#0a0614');
+      b.fillStyle = g; b.fillRect(0, 0, W, H);
+      // publico en sombra
+      for (let k = 0; k < 420; k++) { const x = R() * W, y = 150 + R() * 150, r = 6 + R() * 6; b.fillStyle = ['#2a1d44', '#35254f', '#241838', '#3a2a58'][k % 4]; b.beginPath(); b.arc(x, y, r, 0, 7); b.fill(); b.beginPath(); b.roundRect(x - r * 1.2, y + r * 0.6, r * 2.4, r * 2.4, 5); b.fill(); }
+      // flashes de camaras
+      for (let k = 0; k < 26; k++) { const x = R() * W, y = 150 + R() * 140; const fg = b.createRadialGradient(x, y, 0, x, y, 9); fg.addColorStop(0, '#fff'); fg.addColorStop(1, '#fff0'); b.fillStyle = fg; b.fillRect(x - 9, y - 9, 18, 18); }
+      // focos sobre el ring
+      for (const lx of [W * 0.22, W * 0.5, W * 0.78]) { const lg = b.createRadialGradient(lx, 0, 6, lx, 260, 420); lg.addColorStop(0, '#fff6d0cc'); lg.addColorStop(0.35, '#fff3b030'); lg.addColorStop(1, '#fff3b000'); b.fillStyle = lg; b.beginPath(); b.moveTo(lx - 14, 0); b.lineTo(lx + 14, 0); b.lineTo(lx + 260, 470); b.lineTo(lx - 260, 470); b.closePath(); b.fill(); }
+      // lona del ring con perspectiva
+      g = b.createLinearGradient(0, 440, 0, H); g.addColorStop(0, '#8e1a38'); g.addColorStop(1, '#4a0c20'); b.fillStyle = g; b.fillRect(0, 440, W, H - 440);
+      b.fillStyle = '#ffffff12'; for (let k = 0; k < 7; k++) b.fillRect(0, 446 + k * k * 2.5, W, 3);
+      b.strokeStyle = '#ffffff55'; b.lineWidth = 5; b.beginPath(); b.moveTo(0, 440); b.lineTo(W, 440); b.stroke();
+      b.fillStyle = '#ffffff1a'; b.beginPath(); b.ellipse(W / 2, 500, 150, 22, 0, 0, 7); b.fill();       // emblema
+      // cuerdas con volumen y esquineros
+      const ropes = ['#e03131', '#f8f9fa', '#1c7ed6'];
+      ropes.forEach((col, i) => { const y = 300 + i * 56, rg = b.createLinearGradient(0, y - 6, 0, y + 6); rg.addColorStop(0, '#fff8'); rg.addColorStop(0.35, col); rg.addColorStop(1, '#0008'); b.fillStyle = rg; b.fillRect(0, y - 6, W, 12); b.fillStyle = '#0004'; b.fillRect(0, y + 6, W, 4); });
+      for (const px of [26, W - 26]) { const pg = b.createLinearGradient(px - 14, 0, px + 14, 0); pg.addColorStop(0, '#495057'); pg.addColorStop(0.5, '#ced4da'); pg.addColorStop(1, '#343a40'); b.fillStyle = pg; b.fillRect(px - 14, 250, 28, 230); for (let i = 0; i < 3; i++) { b.fillStyle = ['#c92a2a', '#e9ecef', '#1971c2'][i]; b.beginPath(); b.roundRect(px - 17, 292 + i * 56, 34, 22, 6); b.fill(); } }
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.16);
+    const playing = E.state === 'play' || E.state === 'pause' || E.state === 'paused' || E.state === 'over';
+    if (playing) {
+      const sx = shake * (Math.random() - 0.5) * 14;
+      // rival (sprite 3D: cuerpo + brazos dibujados + guantes)
+      const wind = state === 'wind' ? clamp(st / punch.wind, 0, 1) : 0, tt = performance.now() / 1000;
+      const sway = Math.sin(tt * 3) * 8 + (state === 'wind' ? (punch.k === 'L' ? -36 : punch.k === 'R' ? 36 : 0) * wind : 0), bob = Math.sin(tt * 6) * 4 - (hitT > 0 ? 10 : 0);
+      c.save(); c.translate(W / 2 + sx + sway, bob);
+      const face = hitT > 0 ? 'hit' : state === 'open' ? 'open' : 'normal', bim = IMG['boxer_' + face], BS = 540;
+      c.fillStyle = '#0006'; c.beginPath(); c.ellipse(0, 470, 150, 22, 0, 0, 7); c.fill();
+      if (bim) { c.save(); if (hitT > 0) { c.globalCompositeOperation = 'source-over'; } c.drawImage(bim, -BS / 2, 470 - 0.417 * BS - BS / 2, BS, BS); if (hitT > 0) { c.globalCompositeOperation = 'lighter'; c.globalAlpha = hitT * 1.6; c.drawImage(bim, -BS / 2, 470 - 0.417 * BS - BS / 2, BS, BS); } c.restore(); }
+      else { c.fillStyle = hitT > 0 ? '#ff8787' : '#c92a2a'; c.beginPath(); c.roundRect(-110, 190, 220, 270, 40); c.fill(); c.fillStyle = '#ffd8a8'; c.beginPath(); c.arc(0, 140, 62, 0, 7); c.fill(); }
+      let lx = -150, ly = 305, rx = 150, ry = 305, lr = 46, rr = 46;
+      if (state === 'wind' && punch.k === 'L') { lx = -150 - 40 * wind; ly = 305 - 40 * wind; lr = 46 + 70 * wind * wind; }
+      if (state === 'wind' && punch.k === 'R') { rx = 150 + 40 * wind; ry = 305 - 40 * wind; rr = 46 + 70 * wind * wind; }
+      if (state === 'wind' && punch.k === 'H') { ly = 150 - 70 * wind; ry = 150 - 70 * wind; lx = -90; rx = 90; lr = rr = 46 + 50 * wind * wind; }
+      const arm = (x, y, sgn) => { c.lineCap = 'round'; c.strokeStyle = '#1b1d33'; c.lineWidth = 46; c.beginPath(); c.moveTo(sgn * 112, 232); c.lineTo(x * 0.85 + sgn * 15, y + 10); c.stroke(); c.strokeStyle = '#e9b58e'; c.lineWidth = 38; c.stroke(); };
+      arm(lx, ly, -1); arm(rx, ry, 1);
+      const gl = (x, y, r, flip) => { const gi = IMG.glove; if (gi) { c.save(); c.translate(x, y); c.scale(flip, 1); c.drawImage(gi, -r * 1.4, -r * 1.4, r * 2.8, r * 2.8); c.restore(); } else { c.fillStyle = '#fa5252'; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill(); } };
+      gl(lx, ly, lr, 1); gl(rx, ry, rr, -1);
+      c.restore();
+      if (state === 'wind') {
+        const msg = punch.k === 'L' ? '¡Esquiva a la DERECHA! →' : punch.k === 'R' ? '← ¡Esquiva a la IZQUIERDA!' : '↓ ¡AGÁCHATE!';
+        c.globalAlpha = 0.6 + 0.4 * Math.sin(st * 25); E.bigText(msg, W / 2, 80, 32, '#ffd43b'); c.globalAlpha = 1;
+      } else if (state === 'open') E.bigText('¡GOLPEA!', W / 2, 80, 40, '#69db7c');
+      // barras
+      c.fillStyle = '#0a0d1acc'; c.fillRect(W / 2 - 150, H - 36, 300, 18); c.fillStyle = hp < 35 ? '#ff6b6b' : '#ffa94d'; c.fillRect(W / 2 - 150, H - 36, 3 * clamp(hp, 0, 100), 18);
+      c.font = '700 12px system-ui'; c.fillStyle = '#fff'; c.textAlign = 'center'; c.fillText('RIVAL ' + round, W / 2, H - 40);
+      for (let i = 0; i < E.N; i++) {
+        const x = 16 + i * 196; E.panel(x, 12, 186, 52);
+        c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(x, 12, 7, 52, [12, 0, 0, 12]); c.fill();
+        c.globalAlpha = lives[i] > 0 ? 1 : 0.4; c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillText(NAMES[i], x + 18, 29);
+        c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(score[i], x + 18, 54);
+        c.font = '16px system-ui'; c.textAlign = 'right'; c.fillStyle = '#ff6b81'; c.fillText('♥'.repeat(Math.max(0, lives[i])), x + 176, 30); c.globalAlpha = 1;
+      }
+      E.panel(W - 96, 12, 84, 44); c.textAlign = 'center'; c.font = '800 24px system-ui'; c.fillStyle = timeLeft < 15 ? '#ff6b6b' : '#fff'; c.fillText(Math.ceil(Math.max(0, timeLeft)), W - 54, 43);
+      if (E.usingCam) for (let i = 0; i < E.N; i++) if (lives[i] > 0) E.drawSkeleton(c, i, 3);
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 26, q.col); c.globalAlpha = 1; }
+      if (flash > 0) { c.fillStyle = `rgba(255,50,50,${flash * 0.45})`; c.fillRect(0, 0, W, H); }
+    }
+    if (E.state === 'over') E.ranking(score.map((s, i) => ({i, s})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' pts'})), lives.every(l => l <= 0) ? '¡K.O.!' : '¡TIEMPO!');
+  },
+  onKey() {},
+});
+window.__boxeo = () => ({state, st, punch, hp, round, lives, score});
+</script>
+</body>
+</html>
