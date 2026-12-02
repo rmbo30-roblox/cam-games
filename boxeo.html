@@ -10,6 +10,8 @@
 <script type="module">
 import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
 import {IMG, loadSprites} from './sprites.js?v=14';
+import {createFx} from './fx.js?v=14';
+const fx = createFx();
 loadSprites(['boxer_normal', 'boxer_open', 'boxer_hit', 'glove']);
 
 const BOX = {x: 340, y: 120, w: 280, h: 320};
@@ -37,7 +39,7 @@ const E = createEngine({
     prev = Array(n * 2).fill(null); pops = []; flash = 0; hp = 100; round = 1; timeLeft = 90; hitT = 0; shake = 0; nextPunch(); st = -0.6;
   },
   update(E, dt) {
-    timeLeft -= dt; st += dt; flash = Math.max(0, flash - dt * 2.5); hitT = Math.max(0, hitT - dt); shake = Math.max(0, shake - dt * 3);
+    fx.update(dt); timeLeft -= dt; st += dt; flash = Math.max(0, flash - dt * 2.5); hitT = Math.max(0, hitT - dt); shake = Math.max(0, shake - dt * 3);
     pops.forEach(q => { q.t -= dt; q.y -= 45 * dt; }); pops = pops.filter(q => q.t > 0);
     if (timeLeft <= 0 || lives.every(l => l <= 0)) { E.over(); sfx.clear(); return; }
     // estado de cada jugador: lado de inclinacion y agachado
@@ -78,10 +80,10 @@ const E = createEngine({
       }
     } else if (state === 'open') {
       for (let i = 0; i < E.N; i++) if (punchNow[i] && lives[i] > 0) {
-        score[i] += 10; hp -= 7; hitT = 0.25; sfx.slice(); pops.push({x: BOX.x + 40 + Math.random() * 200, y: BOX.y + 60 + Math.random() * 120, t: 0.7, txt: '+10', col: COLORS[i]});
+        score[i] += 10; hp -= 7; hitT = 0.25; sfx.slice(); { const hx = BOX.x + 40 + Math.random() * 200, hy = BOX.y + 40 + Math.random() * 110; fx.ring(hx, hy, 110, '#fff'); fx.sparks(hx, hy, 16, '#ffe066', 420); shake = Math.max(shake, 0.6); } pops.push({x: BOX.x + 40 + Math.random() * 200, y: BOX.y + 60 + Math.random() * 120, t: 0.7, txt: '+10', col: COLORS[i]});
       }
       if (hp <= 0) {
-        hp = 100; round++; sfx.star(); score = score.map((s, i) => lives[i] > 0 ? s + 30 : s);
+        hp = 100; round++; sfx.star(); fx.boom(E.W / 2, 200, 240, E.q); fx.sparks(E.W / 2, 200, 30, '#ffd43b', 600); score = score.map((s, i) => lives[i] > 0 ? s + 30 : s);
         pops.push({x: E.W / 2, y: 90, t: 1.6, txt: '¡K.O.! Siguiente rival', col: '#ffd43b'}); nextPunch(); st = -0.8; return;
       }
       if (st > 1.1) nextPunch();
@@ -136,6 +138,7 @@ const E = createEngine({
         const msg = punch.k === 'L' ? '¡Esquiva a la DERECHA! →' : punch.k === 'R' ? '← ¡Esquiva a la IZQUIERDA!' : '↓ ¡AGÁCHATE!';
         c.globalAlpha = 0.6 + 0.4 * Math.sin(st * 25); E.bigText(msg, W / 2, 80, 32, '#ffd43b'); c.globalAlpha = 1;
       } else if (state === 'open') E.bigText('¡GOLPEA!', W / 2, 80, 40, '#69db7c');
+      fx.draw(c, E.q);
       // barras
       c.fillStyle = '#0a0d1acc'; c.fillRect(W / 2 - 150, H - 36, 300, 18); c.fillStyle = hp < 35 ? '#ff6b6b' : '#ffa94d'; c.fillRect(W / 2 - 150, H - 36, 3 * clamp(hp, 0, 100), 18);
       c.font = '700 12px system-ui'; c.fillStyle = '#fff'; c.textAlign = 'center'; c.fillText('RIVAL ' + round, W / 2, H - 40);

@@ -10,6 +10,8 @@
 <script type="module">
 import {createEngine, COLORS, NAMES, sfx} from './engine.js?v=14';
 import {IMG, loadSprites, FRUIT_SPRITES} from './sprites.js?v=14';
+import {createFx} from './fx.js?v=14';
+const fx = createFx();
 
 loadSprites(FRUIT_SPRITES);
 const KINDS = {
@@ -38,7 +40,7 @@ const E = createEngine({
     blades = Array.from({length: E.N}, () => [0, 1, 2].map(() => ({x: 0, y: 0, px: 0, py: 0, has: false, trail: [], frozen: 0})));
   },
   update(E, dt) {
-    timeLeft -= dt;
+    fx.update(dt); timeLeft -= dt;
     if (timeLeft <= 0) { timeLeft = 0; E.over(); sfx.clear(); return; }
     const el = ROUND - timeLeft;
     // oleadas
@@ -122,6 +124,7 @@ const E = createEngine({
     c.globalAlpha = 1;
     for (const p of parts) { c.globalAlpha = Math.max(0, Math.min(1, p.life * 2)); c.fillStyle = p.col; c.beginPath(); c.arc(p.x, p.y, p.s, 0, 7); c.fill(); }
     c.globalAlpha = 1;
+    fx.draw(c, E.q);
     // espadas
     for (let i = 0; i < blades.length; i++) for (const b of blades[i]) {
       if (b.trail.length < 2) continue;
@@ -163,7 +166,7 @@ function spawn(el) {
 function cut(E, i, o, ang) {
   o.dead = true;
   if (o.bomb) {
-    score[i] = Math.max(0, score[i] - 20); combo[i] = 0; flash = 0.6; sfx.boom();
+    score[i] = Math.max(0, score[i] - 20); combo[i] = 0; flash = 0.6; sfx.boom(); fx.boom(o.x, o.y, 150, E.q);
     for (let k = 0, nP = E.q >= 2 ? 14 : E.q === 1 ? 26 : 40; k < nP; k++) { const a = Math.random() * 6.28, s = 120 + Math.random() * 380; parts.push({x: o.x, y: o.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.5 + Math.random() * 0.5, s: 3 + Math.random() * 5, col: Math.random() < 0.5 ? '#ffb347' : '#444'}); }
     pops.push({x: o.x, y: o.y - 30, t: 1, txt: '-20 ¡BOMBA!', col: '#ff6b6b', size: 30});
     blades[i].forEach(b => b.frozen = 1.2);
@@ -173,7 +176,7 @@ function cut(E, i, o, ang) {
   combo[i] = (now - lastSlice[i] < 0.45) ? combo[i] + 1 : 1; lastSlice[i] = now;
   const pts = 10 + (combo[i] > 1 ? 5 * (combo[i] - 1) : 0);
   score[i] += pts; sfx.slice(); if (combo[i] > 1) sfx.coin();
-  const k = KINDS[o.kind];
+  const k = KINDS[o.kind]; fx.ring(o.x, o.y, 55, k.juice); fx.sparks(o.x, o.y, E.q >= 2 ? 4 : 10, k.flesh, 280);
   splats.push({x: o.x, y: o.y, r: 18 + Math.random() * 12, t: 2.2, col: k.juice, d: Array.from({length: 6}, () => [(Math.random() - 0.5) * 70, (Math.random() - 0.5) * 70, 3 + Math.random() * 7])}); if (splats.length > 14) splats.shift();
   for (const side of [-1, 1]) halves.push({x: o.x, y: o.y, vx: o.vx * 0.5 + side * 120 + Math.cos(ang + Math.PI / 2) * side * 60, vy: o.vy * 0.5 - 60, rot: o.rot, vr: side * (2 + Math.random() * 3), kind: o.kind, side, life: 1.6, ang});
   for (let n = 0, nP = E.q >= 2 ? 6 : 16; n < nP; n++) { const a = Math.random() * 6.28, s = 80 + Math.random() * 260; parts.push({x: o.x, y: o.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, life: 0.4 + Math.random() * 0.5, s: 2 + Math.random() * 4, col: Math.random() < 0.6 ? k.juice : k.flesh}); }

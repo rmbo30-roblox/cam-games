@@ -10,6 +10,8 @@
 <script type="module">
 import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
 import {POSES, poseById, features, matchPose, drawFigure} from './poses.js?v=14';
+import {createFx} from './fx.js?v=14';
+const fx = createFx();
 
 const KB1 = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6'], KB2 = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY'];
 let bgCache = null, wall = null, alive = [], lives = [], score = [], streak = [], hold = [], kbPose = [], kbT = [], passed = 0, res = null, flash = 0, lastPose = null, pops = [];
@@ -52,7 +54,7 @@ const E = createEngine({
     newWall();
   },
   update(E, dt) {
-    flash = Math.max(0, flash - dt * 2);
+    fx.update(dt); flash = Math.max(0, flash - dt * 2);
     pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
     for (let i = 0; i < E.N; i++) { if (kbT[i] > 0) { kbT[i] -= dt; if (kbT[i] <= 0) kbPose[i] = null; } }
     if (res) {                                         // muestra el resultado y pasa al siguiente muro
@@ -74,8 +76,8 @@ const E = createEngine({
         if (ok) { streak[i]++; const pts = 100 + Math.round((5.4 - wall.dur) * 25) + Math.min(100, (streak[i] - 1) * 20); score[i] += pts; pops.push({x: 150 + i * 220, y: 470, t: 1.1, txt: '+' + pts, col: COLORS[i]}); }
         else { streak[i] = 0; lives[i]--; if (lives[i] <= 0) alive[i] = false; }
       }
-      if (oks.some(o => o === true)) sfx.coin();
-      if (oks.some(o => o === false)) { sfx.boom(); flash = 0.8; }
+      if (oks.some(o => o === true)) { sfx.coin(); fx.ring(E.W / 2, E.H / 2, 300, '#69db7c'); fx.sparks(E.W / 2, E.H / 2, 24, '#b2f2bb', 520); }
+      if (oks.some(o => o === false)) { sfx.boom(); flash = 0.8; fx.boom(E.W / 2, E.H / 2, 260, E.q); }
       passed++; res = {t: 1.1, oks}; wall.judged = true;
     }
   },
@@ -121,6 +123,7 @@ const E = createEngine({
         c.fillStyle = '#ffffff22'; c.fillRect(x0, 66, w2, 8); c.fillStyle = p > 0.75 ? '#ff6b6b' : '#69db7c'; c.fillRect(x0, 66, w2 * (1 - Math.min(1, wall.z)), 8);
         if (!E.usingCam) { c.font = '700 15px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('Tecla de esta pose: J1 [' + wall.pose.key + ']  ·  J2 [' + 'QWERTY'[POSES.indexOf(wall.pose)] + ']', W / 2, 96); }
       }
+      fx.draw(c, E.q);
       // tarjetas de jugador
       for (let i = 0; i < E.N; i++) {
         const x = 16 + i * 196; E.panel(x, H - 66, 186, 54);

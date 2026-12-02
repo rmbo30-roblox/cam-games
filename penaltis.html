@@ -11,6 +11,8 @@
 import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
 import {drawFigure} from './poses.js?v=14';
 import {IMG, loadSprites} from './sprites.js?v=14';
+import {createFx} from './fx.js?v=14';
+const fx = createFx();
 loadSprites(['ball', 'kicker', 'keeper_red', 'keeper_blue', 'keeper_yellow', 'keeper_green']);
 const KEEPER = ['keeper_red', 'keeper_blue', 'keeper_yellow', 'keeper_green'];
 let ballSpin = 0;
@@ -39,7 +41,7 @@ const E = createEngine({
     newShot();
   },
   update(E, dt) {
-    pt += dt; flash = Math.max(0, flash - dt * 2.5);
+    fx.update(dt); pt += dt; flash = Math.max(0, flash - dt * 2.5);
     pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
     for (let i = 0; i < E.N; i++) {
       let z = 1;
@@ -57,9 +59,9 @@ const E = createEngine({
       phase = 'result'; pt = 0;
       for (let i = 0; i < E.N; i++) {
         const ok = zone[i] === target; last[i] = ok;
-        if (ok) { saves[i]++; sfx.coin(); pops.push({x: dispX[i], y: 330 - i * 4, t: 1, txt: '¡PARADA!', col: COLORS[i]}); }
+        if (ok) { saves[i]++; sfx.coin(); fx.ring(dispX[i], 300, 130, COLORS[i]); fx.sparks(dispX[i], 280, 18, '#ffe066', 400); pops.push({x: dispX[i], y: 330 - i * 4, t: 1, txt: '¡PARADA!', col: COLORS[i]}); }
       }
-      if (!last.some(v => v)) { sfx.hurt(); flash = 0.5; pops.push({x: GX[target], y: 250, t: 1.1, txt: '¡GOL!', col: '#ff6b6b'}); }
+      if (!last.some(v => v)) { sfx.hurt(); flash = 0.5; fx.boom(GX[target], 270, 110, E.q); fx.sparks(GX[target], 270, 24, '#fff', 520); pops.push({x: GX[target], y: 250, t: 1.1, txt: '¡GOL!', col: '#ff6b6b'}); }
     } else if (phase === 'result' && pt >= RES) {
       shot++;
       if (shot >= SHOTS) { E.over(); sfx.clear(); return; }
@@ -136,6 +138,7 @@ const E = createEngine({
         c.fillStyle = '#0006'; c.beginPath(); c.ellipse(bx + 3, (phase === 'aim' ? 478 : Math.min(486, by + 22)), bs * 0.9, bs * 0.28, 0, 0, 7); c.fill();
         if (im) { c.save(); c.translate(bx, by); c.rotate(ballSpin); c.drawImage(im, -d / 2, -d / 2, d, d); c.restore(); }
         else { c.fillStyle = '#fff'; c.beginPath(); c.arc(bx, by, bs, 0, 7); c.fill(); c.strokeStyle = '#222'; c.lineWidth = 2; c.stroke(); } }
+      fx.draw(c, E.q);
       // HUD
       E.panel(W / 2 - 80, 12, 160, 44);
       c.textAlign = 'center'; c.font = '800 20px system-ui'; c.fillStyle = '#fff'; c.fillText('Disparo ' + Math.min(SHOTS, shot + 1) + ' / ' + SHOTS, W / 2, 41);
