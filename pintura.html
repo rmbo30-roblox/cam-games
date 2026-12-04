@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pintura en el aire</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makePointer, bestHand} from './ctl.js?v=14';
+const fx = createFx();
+
+const SW = [{c: '#ff6b6b'}, {c: '#ffa94d'}, {c: '#ffd43b'}, {c: '#69db7c'}, {c: '#4dabf7'}, {c: '#b583ff'}, {c: '#ffffff'}, {c: 'rainbow'}, {c: 'eraser'}];
+const SIZES = [6, 14, 28], BAR = 72;
+const paint = document.createElement('canvas'); paint.width = 960; paint.height = 540; const pc = paint.getContext('2d');
+let bgCache = null, pointer = null, ps = [], hover = null, dwell = 0, clearT = 0, msg = '', msgT = 0, hue = 0, drawing = false, mouseDown = false;
+
+const swPos = k => ({x: 48 + k * 62, y: 38, r: 22});
+const szPos = k => ({x: 640 + k * 56, y: 38, r: 8 + k * 5});
+const BTN = [{id: 'clear', x: 840, y: 38, r: 22, ico: '🗑'}, {id: 'save', x: 900, y: 38, r: 22, ico: '💾'}];
+function colorOf(p) { return p.color === 'rainbow' ? `hsl(${hue % 360},95%,60%)` : p.color; }
+function targets() { return [...SW.map((s, k) => ({...swPos(k), id: 'c' + k, k})), ...SIZES.map((s, k) => ({...szPos(k), id: 's' + k, k})), ...BTN.map(b => ({...b, id: b.id}))]; }
+function say(t) { msg = t; msgT = 1.6; }
+function save() {
+  const out = document.createElement('canvas'); out.width = 960; out.height = 540; const g = out.getContext('2d');
+  g.fillStyle = '#0f1226'; g.fillRect(0, 0, 960, 540); g.drawImage(paint, 0, 0);
+  out.toBlob(async b => {
+    if (!b) return; const f = new File([b], 'pintura.png', {type: 'image/png'});
+    try { if (navigator.canShare && navigator.canShare({files: [f]})) { await navigator.share({files: [f], title: 'Mi pintura'}); say('¡Guardado!'); return; } } catch (e) {}
+    const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'pintura.png'; document.body.appendChild(a); a.click(); a.remove(); say('¡Imagen descargada!');
+  });
+}
+function act(E, p, t) {
+  sfx.note(t.k || 0);
+  if (t.id[0] === 'c') p.color = SW[t.k].c;
+  else if (t.id[0] === 's') p.size = SIZES[t.k];
+  else if (t.id === 'clear') { pc.clearRect(0, 0, 960, 540); fx.ring(480, 270, 300, '#fff'); say('Lienzo limpio'); }
+  else if (t.id === 'save') save();
+}
+function stroke(p, x, y) {
+  pc.lineCap = 'round'; pc.lineJoin = 'round'; pc.lineWidth = p.size;
+  if (p.color === 'eraser') { pc.globalCompositeOperation = 'destination-out'; pc.lineWidth = p.size * 1.8; pc.strokeStyle = '#000'; }
+  else { pc.globalCompositeOperation = 'source-over'; pc.strokeStyle = colorOf(p); pc.shadowColor = colorOf(p); pc.shadowBlur = p.size * 0.5; }
+  pc.beginPath();
+  if (p.last) { const mx = (p.last.x + x) / 2, my = (p.last.y + y) / 2; pc.moveTo(p.mid ? p.mid.x : p.last.x, p.mid ? p.mid.y : p.last.y); pc.quadraticCurveTo(p.last.x, p.last.y, mx, my); p.mid = {x: mx, y: my}; }
+  else { pc.moveTo(x, y); pc.lineTo(x + 0.01, y); }
+  pc.stroke(); pc.shadowBlur = 0; pc.globalCompositeOperation = 'source-over';
+  if (p.color === 'rainbow') hue += 3;
+}
+
+const E = createEngine({
+  title: 'Pintura en el aire',
+  desc: 'Dibuja en el aire con tu <b>mano derecha</b>: lo que pintes aparece en la pantalla. <b>Levanta el brazo izquierdo</b> para levantar el pincel y moverte sin pintar.<br>Acerca la mano a los <b>colores</b>, <b>grosores</b>, 🗑 (borrar) o 💾 (guardar) de la barra de arriba y espera un instante. <b>Los dos brazos arriba, 2 segundos</b>, también borran todo.<br>Sin cámara: <b>ratón / dedo</b> (mantén pulsado para pintar).',
+  music: 'night', maxPlayers: 2, kbMax: 1, touchOk: true, kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (1 jugador)' : 'Ratón (1 jugador)',
+  hint: 'Después: dibuja con la mano derecha',
+  start(E) {
+    pc.clearRect(0, 0, 960, 540); fx.clear(); clearT = 0; msg = ''; msgT = 0; hover = null; dwell = 0;
+    ps = Array.from({length: E.N}, (_, i) => ({i, color: SW[[0, 4][i]].c, size: SIZES[1], last: null, mid: null, x: 0, y: 0, has: false, down: false, lift: false, dw: 0, hov: null}));
+    if (!pointer) { pointer = makePointer(E); }
+  },
+  update(E, dt) {
+    fx.update(dt); msgT = Math.max(0, msgT - dt);
+    let bothUp = 0;
+    for (const p of ps) {
+      let x = null, y = null, pen = false;
+      if (E.usingCam) {
+        const t = E.T[p.i], h = E.hand(p.i, 'R');
+        if (t && t.present && h) { x = h.x; y = h.y; pen = !t.armLon; if (t.armLon && t.armRon) bothUp++; }
+      } else if (p.i === 0 && pointer.has) { x = pointer.x; y = pointer.y; pen = pointer.down; }
+      p.has = x !== null;
+      if (!p.has) { p.last = null; p.mid = null; p.hov = null; p.dw = 0; p.init = false; continue; }
+      if (!p.init || !E.usingCam) { p.x = x; p.y = y; p.init = true; } else { p.x += (x - p.x) * 0.55; p.y += (y - p.y) * 0.55; }
+      p.down = pen;
+      let tg = null; if (p.y < BAR + 18) for (const t of targets()) if (Math.hypot(p.x - t.x, p.y - t.y) < t.r + 14) tg = t;
+      if (tg) {                                                    // cámara: selección por permanencia · ratón/dedo: clic
+        p.last = null; p.mid = null;
+        if (p.hov !== tg.id) { p.hov = tg.id; p.dw = 0; }
+        if (E.usingCam) { if (p.dw >= 0) { p.dw += dt; if (p.dw > 0.65) { act(E, p, tg); p.dw = -1e9; } } }
+        else if (p.down && p.dw >= 0) { act(E, p, tg); p.dw = -1e9; } else if (!p.down) p.dw = 0;
+      } else {
+        p.hov = null; p.dw = 0;
+        if (pen && p.y > BAR + 6) { stroke(p, p.x, p.y); p.last = {x: p.x, y: p.y}; if (Math.random() < 0.5) fx.sparks(p.x, p.y, 1, colorOf(p), 60); }
+        else { p.last = null; p.mid = null; }
+      }
+    }
+    if (E.usingCam && bothUp >= ps.length) { clearT += dt; if (clearT > 2) { clearT = 0; pc.clearRect(0, 0, 960, 540); fx.ring(480, 270, 340, '#fff'); sfx.clear(); say('Lienzo limpio'); } } else clearT = Math.max(0, clearT - dt * 2);
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      const g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#12163a'); g.addColorStop(1, '#0a0c22'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      b.strokeStyle = '#ffffff0a'; b.lineWidth = 1; for (let x = 0; x < W; x += 40) { b.beginPath(); b.moveTo(x, BAR); b.lineTo(x, H); b.stroke(); } for (let y = BAR; y < H; y += 40) { b.beginPath(); b.moveTo(0, y); b.lineTo(W, y); b.stroke(); }
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.22);
+    c.drawImage(paint, 0, 0);
+    /* barra de herramientas */
+    c.fillStyle = '#0b0e24e6'; c.fillRect(0, 0, W, BAR); c.fillStyle = '#ffffff22'; c.fillRect(0, BAR, W, 2);
+    const act0 = ps[0] || {color: '#fff', size: 14};
+    SW.forEach((s, k) => {
+      const p = swPos(k), sel = ps.some(q => q.color === s.c);
+      if (s.c === 'rainbow') { const g = c.createConicGradient(0, p.x, p.y); ['#f00', '#ff0', '#0f0', '#0ff', '#00f', '#f0f', '#f00'].forEach((col, i) => g.addColorStop(i / 6, col)); c.fillStyle = g; }
+      else if (s.c === 'eraser') c.fillStyle = '#2b2f45'; else c.fillStyle = s.c;
+      c.beginPath(); c.arc(p.x, p.y, p.r, 0, 7); c.fill();
+      if (s.c === 'eraser') { c.font = '22px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText('🧽', p.x, p.y + 8); }
+      c.lineWidth = sel ? 4 : 2; c.strokeStyle = sel ? '#fff' : '#ffffff55'; c.stroke();
+    });
+    SIZES.forEach((s, k) => { const p = szPos(k), sel = ps.some(q => q.size === s); c.fillStyle = '#e9ecef'; c.beginPath(); c.arc(p.x, p.y, Math.min(20, s * 0.6 + 3), 0, 7); c.fill(); c.lineWidth = sel ? 4 : 2; c.strokeStyle = sel ? '#ffd43b' : '#ffffff55'; c.beginPath(); c.arc(p.x, p.y, 23, 0, 7); c.stroke(); });
+    BTN.forEach(b => { c.fillStyle = '#2b2f45'; c.beginPath(); c.arc(b.x, b.y, b.r, 0, 7); c.fill(); c.strokeStyle = '#ffffff55'; c.lineWidth = 2; c.stroke(); c.font = '22px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(b.ico, b.x, b.y + 8); });
+    for (const p of ps) {                                         // progreso de permanencia
+      if (!p.has) continue; const col = COLORS[p.i];
+      if (p.hov && p.dw > 0) { const t = targets().find(t => t.id === p.hov); c.strokeStyle = col; c.lineWidth = 5; c.beginPath(); c.arc(t.x, t.y, t.r + 6, -Math.PI / 2, -Math.PI / 2 + Math.min(1, p.dw / 0.65) * Math.PI * 2); c.stroke(); }
+    }
+    /* cursores */
+    for (const p of ps) if (p.has) {
+      const col = p.color === 'eraser' ? '#ffffff' : colorOf(p), lift = E.usingCam ? !p.down : !p.down;
+      c.lineWidth = 3; c.strokeStyle = col; c.fillStyle = lift ? 'transparent' : col + '77'; c.beginPath(); c.arc(p.x, p.y, Math.max(8, p.size * (p.color === 'eraser' ? 0.9 : 0.5)) + (lift ? 6 : 0), 0, 7); if (!lift) c.fill(); c.stroke();
+      c.strokeStyle = COLORS[p.i]; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, 4, 0, 7); c.stroke();
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (clearT > 0.05) { c.fillStyle = '#0009'; c.fillRect(W / 2 - 180, 250, 360, 56); E.bigText('¡Sigue para borrar todo!', W / 2, 286, 24, '#ff8787'); c.fillStyle = '#ff6b6b'; c.fillRect(W / 2 - 170, 296, 340 * clamp(clearT / 2, 0, 1), 6); }
+    if (msgT > 0) { c.globalAlpha = Math.min(1, msgT * 2); E.bigText(msg, W / 2, H - 40, 28, '#69db7c'); c.globalAlpha = 1; }
+    if (E.usingCam) { c.font = '600 14px system-ui'; c.textAlign = 'left'; c.fillStyle = '#cbd5e1'; c.fillText('Brazo izquierdo arriba = levantar pincel', 14, H - 14); }
+  },
+  onKey() {},
+});
+window.__pintura = () => ({ps, paint});
+</script>
+</body>
+</html>

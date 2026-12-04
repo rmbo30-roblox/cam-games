@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vuelo de pájaro</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {bestHand, makeKeys, KBM, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+
+const GRAV = 1500, FLAP = -450, GROUND = 490;
+let birds = [], pipes = [], dist = 0, speed = 200, spawnX = 0, bgCache = null, kk = null, pops = [], clouds = [];
+const BCOL = ['#ff6b6b', '#4dabf7', '#ffd43b', '#69db7c'];
+
+function addPipe(x) { const gap = Math.max(135, 185 - pipes.length * 2.2), y = 120 + Math.random() * (GROUND - 120 - gap - 40); pipes.push({x, y, gap, passed: []}); }
+function flap(b) { if (!b.alive) return; b.vy = FLAP; b.flapT = 0.25; sfx.note(3); fx.sparks(b.x - 12, b.y + 6, 3, '#fff', 120); }
+
+const E = createEngine({
+  title: 'Vuelo de pájaro',
+  desc: '<b>Aletea con los brazos</b> (o levanta un brazo, o salta) para subir y pasa por los huecos entre los tubos. ¡No toques nada!<br>Cada tubo superado suma un punto y cada vez se va más rápido. Con varios jugadores gana quien llegue más lejos.<br>Sin cámara: <b>Espacio</b> o <b>↑</b> (J1) · <b>W</b> o <b>F</b> (J2), o el <b>ratón / dedo</b>.',
+  music: 'runner', maxPlayers: 4, kbMax: 2, touchOk: true, kbLabel: 'Teclado / ratón (J1: Espacio · J2: F)',
+  hint: 'Después: aletea con los brazos para volar',
+  start(E) {
+    birds = Array.from({length: E.N}, (_, i) => ({x: 240 + i * 34, y: 270, vy: 0, alive: true, score: 0, flapT: 0, pR: false, pL: false, cd: 0, py: null, tilt: 0, i}));
+    pipes = []; dist = 0; speed = 200; pops = []; fx.clear(); spawnX = 0; for (let k = 0; k < 4; k++) addPipe(620 + k * 300);
+    if (!kk) { kk = makeKeys(); E.canvas.addEventListener('pointerdown', () => { kk.tap = true; }); }
+  },
+  update(E, dt) {
+    fx.update(dt); dist += speed * dt; speed = Math.min(330, 200 + dist / 120);
+    for (const p of pipes) p.x -= speed * dt;
+    if (pipes[0].x < -90) pipes.shift(); if (pipes[pipes.length - 1].x < 960 - 300) addPipe(pipes[pipes.length - 1].x + 300);
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    for (const b of birds) {
+      b.cd -= dt; b.flapT = Math.max(0, b.flapT - dt);
+      if (b.alive) {
+        let f = false;
+        if (E.usingCam) {
+          const t = E.T[b.i];
+          if (t && t.present) {
+            if ((t.armRon && !b.pR) || (t.armLon && !b.pL)) f = true; b.pR = t.armRon; b.pL = t.armLon;
+            if (t.edge) { t.edge = false; f = true; }
+            const hs = [E.hand(b.i, 'R'), E.hand(b.i, 'L')].filter(Boolean), ay = hs.length ? hs.reduce((a, h) => a + h.y, 0) / hs.length : null;     // aleteo: manos subiendo rápido
+            if (ay !== null && b.py !== null && (ay - b.py) / dt < -650) f = true; b.py = ay;
+          }
+        } else {
+          const k = KBM[b.i] || KBM[0]; if (kk.took(k.a) | kk.took(k.u)) f = true; if (b.i === 0 && kk.tap) { kk.tap = false; f = true; }
+        }
+        if (f && b.cd <= 0) { flap(b); b.cd = 0.16; }
+        b.vy += GRAV * dt; b.y += b.vy * dt; b.tilt = clamp(b.vy / 600, -0.5, 1.1);
+        if (b.y > GROUND - 14 || b.y < -30) die(b);
+        for (const p of pipes) {
+          if (b.x + 16 > p.x && b.x - 16 < p.x + 70 && (b.y - 13 < p.y || b.y + 13 > p.y + p.gap)) die(b);
+          if (!p.passed[b.i] && p.x + 70 < b.x - 16) { p.passed[b.i] = true; b.score++; sfx.coin(); pops.push({x: b.x + 40, y: b.y - 30, t: 0.7, txt: '+1', col: COLORS[b.i]}); }
+        }
+      } else { b.vy += GRAV * dt; b.y = Math.min(GROUND - 8, b.y + b.vy * dt); }
+    }
+    if (birds.every(b => !b.alive)) { E.endT = (E.endT || 0) + dt; if (E.endT > 1.0) { E.endT = 0; E.over(); sfx.over && sfx.over(); } }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, GROUND); g.addColorStop(0, '#4fb4f2'); g.addColorStop(1, '#bfe9ff'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      b.fillStyle = '#ffffff'; b.globalAlpha = 0.5; for (let k = 0; k < 8; k++) { const x = k * 130 + 20, y = 90 + (k * 53) % 170; for (const [dx, dy, r] of [[0, 0, 26], [30, -8, 34], [62, 0, 24]]) { b.beginPath(); b.arc(x + dx, y + dy, r, 0, 7); b.fill(); } } b.globalAlpha = 1;
+      b.fillStyle = '#8fd19e'; b.beginPath(); b.moveTo(0, GROUND); for (let x = 0; x <= W; x += 20) b.lineTo(x, GROUND - 60 - Math.sin(x / 70) * 22 - Math.sin(x / 31) * 8); b.lineTo(W, GROUND); b.fill();
+      b.fillStyle = '#6cbf84'; b.beginPath(); b.moveTo(0, GROUND); for (let x = 0; x <= W; x += 20) b.lineTo(x, GROUND - 28 - Math.sin(x / 50 + 1) * 14); b.lineTo(W, GROUND); b.fill();
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.14);
+    if (playing(E)) {
+      for (const p of pipes) {
+        const pg = c.createLinearGradient(p.x, 0, p.x + 70, 0); pg.addColorStop(0, '#2f9e44'); pg.addColorStop(0.35, '#74e08a'); pg.addColorStop(1, '#2b8a3e');
+        for (const [y0, y1, cap] of [[-10, p.y, p.y - 24], [p.y + p.gap, GROUND, p.y + p.gap]]) {
+          c.fillStyle = pg; c.fillRect(p.x + 6, y0, 58, y1 - y0); c.fillRect(p.x, cap, 70, 24);
+          c.fillStyle = '#0003'; c.fillRect(p.x + 6, y0, 6, y1 - y0); c.strokeStyle = '#1b5e20'; c.lineWidth = 2; c.strokeRect(p.x + 6, y0, 58, y1 - y0); c.strokeRect(p.x, cap, 70, 24);
+        }
+      }
+      // suelo
+      c.fillStyle = '#ded895'; c.fillRect(0, GROUND, W, H - GROUND); c.fillStyle = '#7bc67b'; c.fillRect(0, GROUND, W, 12);
+      c.fillStyle = '#c9c277'; for (let x = -((dist | 0) % 40); x < W; x += 40) c.fillRect(x, GROUND + 12, 20, 8);
+      for (const b of birds) {
+        c.save(); c.translate(b.x, b.y); c.rotate(b.tilt); c.globalAlpha = b.alive ? 1 : 0.7;
+        const col = BCOL[b.i % 4], wing = Math.sin(performance.now() / 45) * (b.flapT > 0 ? 1 : 0.2);
+        c.fillStyle = col; c.beginPath(); c.ellipse(0, 0, 22, 17, 0, 0, 7); c.fill(); c.strokeStyle = '#0006'; c.lineWidth = 2.5; c.stroke();
+        c.fillStyle = '#ffffff55'; c.beginPath(); c.ellipse(-4, -7, 10, 5, -0.2, 0, 7); c.fill();
+        c.fillStyle = '#fff'; c.beginPath(); c.ellipse(-3, 4, 11, 7, 0, 0, 7); c.fill();                           // panza
+        c.fillStyle = '#0003'; c.beginPath(); c.ellipse(-8, 2 + wing * 7, 11, 8, -0.4 + wing * 0.6, 0, 7); c.fill(); c.fillStyle = col; c.beginPath(); c.ellipse(-8, 0 + wing * 8, 11, 7, -0.4 + wing * 0.6, 0, 7); c.fill(); c.stroke();      // ala
+        c.fillStyle = '#fff'; c.beginPath(); c.arc(11, -6, 7, 0, 7); c.fill(); c.stroke(); c.fillStyle = '#111'; c.beginPath(); c.arc(13, -6, 3, 0, 7); c.fill();
+        c.fillStyle = '#ff9f1c'; c.beginPath(); c.moveTo(18, -1); c.lineTo(32, 3); c.lineTo(18, 8); c.closePath(); c.fill(); c.stroke();
+        c.restore();
+        if (birds.length > 1) { c.font = '700 11px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(NAMES[b.i], b.x, b.y - 26); }
+      }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 24, q.col); c.globalAlpha = 1; }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) hud(E, c, E.N, '', i => birds[i].score, i => birds[i].alive ? '' : '✖');
+    if (E.state === 'over') E.ranking(rankRows(birds.map(b => b.score), s => s + ' tubos'), '¡FIN DEL VUELO!');
+  },
+  onKey() {},
+});
+function die(b) { if (!b.alive) return; b.alive = false; b.vy = -200; sfx.hurt(); fx.boom(b.x, b.y, 70, 0); for (let k = 0; k < 8; k++) fx.sparks(b.x, b.y, 1, BCOL[b.i], 260); }
+window.__vuelo = () => ({birds, pipes});
+</script>
+</body>
+</html>

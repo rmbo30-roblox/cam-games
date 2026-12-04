@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rompe ladrillos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {bestHand, lat, makeKeys, makePointer, playing} from './ctl.js?v=14';
+const fx = createFx();
+
+const COLS = 12, BW = 72, BH = 26, BX = 48, BY = 90, PY = 500, PWID0 = 130;
+const ROWC = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#4dabf7', '#b583ff'];
+let bricks = [], ball, pad, lives, score, level, trail = [], pops = [], serveT = 0, bgCache = null, kk = null, pointer = null, combo = 0, wide = 0, cache = {};
+
+function brickImg(col) {
+  if (cache[col]) return cache[col];
+  const cv = document.createElement('canvas'); cv.width = BW; cv.height = BH; const g = cv.getContext('2d');
+  g.fillStyle = col; g.beginPath(); g.roundRect(1, 1, BW - 2, BH - 2, 5); g.fill();
+  const gr = g.createLinearGradient(0, 0, 0, BH); gr.addColorStop(0, '#ffffff77'); gr.addColorStop(0.45, '#ffffff10'); gr.addColorStop(1, '#00000055'); g.fillStyle = gr; g.fill();
+  g.strokeStyle = '#0007'; g.lineWidth = 1.5; g.stroke(); return cache[col] = cv;
+}
+function buildLevel() {
+  bricks = []; const rows = Math.min(8, 4 + level);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < COLS; c++) {
+    if (level % 3 === 2 && (c + r) % 5 === 0) continue; if (level % 3 === 0 && r % 2 && c % 3 === 1) continue;
+    bricks.push({x: BX + c * BW, y: BY + r * BH, hp: r < Math.floor(level / 2) ? 2 : 1, col: ROWC[r % 6], r});
+  }
+}
+function newBall() { ball = {x: pad.x, y: PY - 20, vx: 0, vy: 0, sp: 430 + level * 25, on: true}; serveT = 1.2; trail = []; combo = 0; }
+
+const E = createEngine({
+  title: 'Rompe ladrillos',
+  desc: 'Mueve tu <b>mano</b> (o inclínate) a izquierda y derecha para llevar la paleta y rebotar la pelota contra los ladrillos. Algunos aguantan dos golpes; los <b>cristales de colores</b> dan paletas anchas.<br>Tienes 3 vidas. Si limpias todos los ladrillos, pasas al siguiente nivel.<br>Sin cámara: <b>← →</b>, o el <b>ratón / dedo</b>.',
+  music: 'dusk', maxPlayers: 1, kbMax: 1, touchOk: true, kbLabel: 'Teclado / ratón',
+  hint: 'Después: mueve la mano a los lados para mover la paleta',
+  start(E) { level = 1; lives = 3; score = 0; pops = []; fx.clear(); wide = 0; pad = {x: 480, tx: 480}; buildLevel(); newBall(); if (!kk) kk = makeKeys(); if (!pointer) pointer = makePointer(E); },
+  update(E, dt) {
+    fx.update(dt); wide = Math.max(0, wide - dt); const PW = PWID0 + (wide > 0 ? 70 : 0);
+    if (E.usingCam) { const h = bestHand(E, 0); if (h) pad.tx = h.x; else pad.tx = clamp(480 + lat(E, 0) * 480, 0, 960); }
+    else if (pointer.has && !kk.axis(0, 'l', 'r')) pad.tx = pointer.x; else pad.tx = clamp(pad.tx + kk.axis(0, 'l', 'r') * 720 * dt, 0, 960);
+    pad.tx = clamp(pad.tx, PW / 2 + 10, 960 - PW / 2 - 10); pad.x += (pad.tx - pad.x) * Math.min(1, dt * 18);
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    if (ball.on) {
+      ball.x = pad.x; ball.y = PY - 20; serveT -= dt;
+      if (serveT <= 0 || kk.took('Space') || (E.usingCam && E.T[0] && E.T[0].edge)) { if (E.T[0]) E.T[0].edge = false; ball.on = false; const a = (Math.random() - 0.5) * 0.8; ball.vx = Math.sin(a) * ball.sp; ball.vy = -Math.cos(a) * ball.sp; }
+      return;
+    }
+    const steps = 3; for (let s = 0; s < steps; s++) {
+      ball.x += ball.vx * dt / steps; ball.y += ball.vy * dt / steps;
+      if (ball.x < 14) { ball.x = 14; ball.vx = Math.abs(ball.vx); sfx.note(1); } if (ball.x > 946) { ball.x = 946; ball.vx = -Math.abs(ball.vx); sfx.note(1); }
+      if (ball.y < 60) { ball.y = 60; ball.vy = Math.abs(ball.vy); sfx.note(1); }
+      if (ball.vy > 0 && ball.y + 9 > PY && ball.y < PY + 18 && Math.abs(ball.x - pad.x) < PW / 2 + 9) {
+        const off = clamp((ball.x - pad.x) / (PW / 2), -1, 1), a = off * 1.05; ball.sp = Math.min(900, ball.sp + 6); ball.vx = Math.sin(a) * ball.sp; ball.vy = -Math.cos(a) * ball.sp; ball.y = PY - 9; combo = 0; sfx.slice(); fx.sparks(ball.x, PY, 6, '#fff', 220);
+      }
+      for (const b of bricks) {
+        if (b.dead) continue;
+        if (ball.x + 9 > b.x && ball.x - 9 < b.x + BW && ball.y + 9 > b.y && ball.y - 9 < b.y + BH) {
+          const ox = Math.min(ball.x + 9 - b.x, b.x + BW - (ball.x - 9)), oy = Math.min(ball.y + 9 - b.y, b.y + BH - (ball.y - 9));
+          if (ox < oy) ball.vx *= -1; else ball.vy *= -1;
+          b.hp--; combo++; if (b.hp <= 0) { b.dead = true; const pts = 10 * (1 + Math.floor(combo / 5)); score += pts; sfx.coin(); fx.ring(b.x + BW / 2, b.y + BH / 2, 60, b.col); fx.sparks(b.x + BW / 2, b.y + BH / 2, E.q >= 2 ? 4 : 12, b.col, 300); pops.push({x: b.x + BW / 2, y: b.y, t: 0.6, txt: '+' + pts, col: b.col}); if (Math.random() < 0.07) { wide = 12; pops.push({x: pad.x, y: PY - 40, t: 1, txt: '¡PALETA ANCHA!', col: '#4dabf7'}); } }
+          else { sfx.note(2); fx.sparks(ball.x, ball.y, 4, '#fff', 180); b.flash = 0.12; }
+          break;
+        }
+      }
+    }
+    trail.push({x: ball.x, y: ball.y}); if (trail.length > 12) trail.shift();
+    bricks.forEach(b => { if (b.flash) b.flash = Math.max(0, b.flash - dt); });
+    if (ball.y > 570) { lives--; fx.boom(ball.x, 540, 90, E.q); sfx.hurt(); if (lives <= 0) { E.over(); sfx.over && sfx.over(); return; } newBall(); }
+    if (bricks.every(b => b.dead)) { level++; score += 100; sfx.star(); pops.push({x: 480, y: 280, t: 1.6, txt: '¡NIVEL ' + level + '!', col: '#ffd43b'}); buildLevel(); newBall(); }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#120a2b'); g.addColorStop(1, '#0a1230'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      for (let k = 0; k < 90; k++) { b.fillStyle = `rgba(255,255,255,${0.1 + (k % 5) * 0.08})`; b.fillRect((k * 97) % W, (k * 53) % H, 2, 2); }
+      const rg = b.createRadialGradient(W / 2, 260, 20, W / 2, 260, 460); rg.addColorStop(0, '#6a3bff26'); rg.addColorStop(1, '#0000'); b.fillStyle = rg; b.fillRect(0, 0, W, H);
+      b.strokeStyle = '#4dabf7'; b.lineWidth = 3; b.shadowColor = '#4dabf7'; b.shadowBlur = 12; b.beginPath(); b.moveTo(6, H); b.lineTo(6, 54); b.lineTo(W - 6, 54); b.lineTo(W - 6, H); b.stroke();
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.12);
+    if (playing(E)) {
+      for (const b of bricks) { if (b.dead) continue; c.drawImage(brickImg(b.hp > 1 ? '#a8b3c4' : b.col), b.x, b.y); if (b.hp > 1) { c.fillStyle = b.col + '66'; c.fillRect(b.x + 4, b.y + 4, BW - 8, BH - 8); } if (b.flash) { c.fillStyle = '#ffffff88'; c.fillRect(b.x + 1, b.y + 1, BW - 2, BH - 2); } }
+      const PW = PWID0 + (wide > 0 ? 70 : 0);
+      c.save(); c.globalCompositeOperation = 'lighter'; trail.forEach((t, k) => { c.globalAlpha = k / trail.length * 0.5; c.fillStyle = '#9ad1ff'; c.beginPath(); c.arc(t.x, t.y, 3 + k * 0.45, 0, 7); c.fill(); }); c.restore(); c.globalAlpha = 1;
+      const gl = c.createRadialGradient(ball.x, ball.y, 1, ball.x, ball.y, 24); gl.addColorStop(0, '#fff'); gl.addColorStop(0.35, '#cde8ff'); gl.addColorStop(1, '#4dabf700'); c.fillStyle = gl; c.fillRect(ball.x - 24, ball.y - 24, 48, 48);
+      c.fillStyle = '#fff'; c.beginPath(); c.arc(ball.x, ball.y, 9, 0, 7); c.fill();
+      const pg = c.createLinearGradient(0, PY, 0, PY + 18); pg.addColorStop(0, '#fff'); pg.addColorStop(1, COLORS[0]); c.shadowColor = COLORS[0]; c.shadowBlur = E.q < 2 ? 16 : 0; c.fillStyle = pg; c.beginPath(); c.roundRect(pad.x - PW / 2, PY, PW, 18, 9); c.fill(); c.shadowBlur = 0;
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 24, q.col); c.globalAlpha = 1; }
+      c.textAlign = 'left'; c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText('Puntos ' + score, 20, 38); c.textAlign = 'center'; c.fillStyle = '#ffd43b'; c.fillText('Nivel ' + level, W / 2, 38); c.textAlign = 'right'; c.fillStyle = '#ff6b81'; c.fillText('♥'.repeat(Math.max(0, lives)), W - 20, 38);
+      if (ball.on) E.bigText(Math.ceil(serveT) + '', W / 2, 330, 60, '#ffd43b');
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (E.state === 'over') E.ranking([{i: 0, text: score + ' pts · nivel ' + level}], '¡FIN DEL JUEGO!');
+  },
+  onKey() {},
+});
+window.__ladrillos = () => ({bricks: bricks.filter(b => !b.dead).length, ball, pad, lives, score, level});
+</script>
+</body>
+</html>

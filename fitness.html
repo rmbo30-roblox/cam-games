@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Entrenador</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {KBM, makeKeys, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+
+const EX = [
+  {id: 'jacks', short: 'tijeras', name: 'Saltos de tijera', how: 'Brazos y piernas se abren y se cierran. Cuenta al volver abajo', kcal: 0.2},
+  {id: 'squat', short: 'sentadillas', name: 'Sentadillas', how: 'Agáchate y vuelve a subir', kcal: 0.32},
+  {id: 'arms', short: 'brazos', name: 'Brazos arriba', how: 'Levanta un brazo y luego el otro, por encima del hombro', kcal: 0.1},
+  {id: 'knees', short: 'rodillas', name: 'Rodillas arriba', how: 'Sube cada rodilla a la altura de la cadera (aléjate para que te vean las piernas)', kcal: 0.15},
+  {id: 'jump', short: 'saltos', name: 'Saltos', how: 'Salta lo más alto que puedas', kcal: 0.35},
+];
+const INTRO = 4, WORK = 30, SEG = INTRO + WORK, TOTAL = EX.length * SEG, PRE = 3;
+let pl = [], el = -PRE, lastSec = 99, lastSeg = -1, bgCache = null, kk = null, recordMsg = '', best = 0;
+
+function figure(c, cx, y0, s, id, t, col) {
+  const w = Math.sin(t * 5.2), u = (w + 1) / 2, v = 1 - u;
+  let hip = 54, aR = 12, aL = 12, air = 0, sq = 0, spread = 0.12, liftR = 0, liftL = 0, kn = 0;
+  if (id === 'jacks') { aR = aL = 12 + u * 158; spread = 0.1 + u * 0.42; air = u * 5; }
+  else if (id === 'squat') { sq = u; hip = 54 - 24 * u; aR = aL = 14 + u * 70; kn = 16 * u; }
+  else if (id === 'arms') { aR = 12 + u * 160; aL = 12 + v * 160; }
+  else if (id === 'knees') { liftR = Math.max(0, w); liftL = Math.max(0, -w); aR = 40 + liftL * 30; aL = 40 + liftR * 30; }
+  else if (id === 'jump') { air = u * 40; aR = aL = 25 + u * 120; kn = 12 * u; }
+  const X = x => cx + x * s, Y = y => y0 - y * s, rad = d => d * Math.PI / 180;
+  c.strokeStyle = col; c.fillStyle = col; c.lineWidth = Math.max(3, 5 * s); c.lineCap = 'round'; c.lineJoin = 'round';
+  const hy = hip + air, sy = hy + 48, line = pts => { c.beginPath(); pts.forEach((p, k) => k ? c.lineTo(X(p[0]), Y(p[1])) : c.moveTo(X(p[0]), Y(p[1]))); c.stroke(); };
+  line([[0, hy], [0, sy]]); line([[-17, sy], [17, sy]]); line([[-8, hy], [8, hy]]);
+  c.beginPath(); c.arc(X(0), Y(sy + 20), 11 * s, 0, 7); c.stroke();
+  for (const [side, a] of [[1, aR], [-1, aL]]) line([[side * 17, sy], [side * 17 + side * Math.sin(rad(a)) * 40, sy - Math.cos(rad(a)) * 40]]);
+  for (const [side, lift] of [[1, liftR], [-1, liftL]]) {
+    let fx0 = side * 8, fy0 = air;
+    if (id === 'jacks') { fx0 = side * (8 + Math.sin(spread) * 54); fy0 = air + (54 - Math.cos(spread) * 54) * 0; }
+    if (id === 'knees') fy0 = 32 * lift;
+    const k = [side * (8 + (id === 'squat' || id === 'jump' ? kn : id === 'knees' ? 7 * lift : 0)), (hy + fy0) / 2];
+    line([[side * 8, hy], k, [fx0, fy0]]);
+  }
+}
+
+function detect(E, p, ex, t) {                          // devuelve las repeticiones nuevas de este cuadro
+  let n = 0; const s = p.st;
+  if (!E.usingCam) return (kk.took(KBM[p.i].a) ? 1 : 0);
+  if (!t || !t.present) return 0;
+  const edge = t.edge; t.edge = false;
+  if (ex.id === 'jump') { if (edge) n++; }
+  else if (ex.id === 'jacks') { const up = t.armRon && t.armLon, down = !t.armRon && !t.armLon; if (!s.up && up) s.up = true; else if (s.up && down) { s.up = false; n++; } }
+  else if (ex.id === 'squat') { if (t.duck && !s.d) s.d = true; else if (!t.duck && s.d) { s.d = false; n++; } }
+  else if (ex.id === 'arms') { if (t.armRon && !s.r) n++; s.r = t.armRon; if (t.armLon && !s.l) n++; s.l = t.armLon; }
+  else if (ex.id === 'knees') {
+    const lm = t.lm; p.warn = true;
+    if (lm && lm[23] && lm[24] && lm[25] && lm[26] && lm[11] && lm[12]) {
+      const hy = (lm[23].y + lm[24].y) / 2, torso = Math.max(0.05, hy - (lm[11].y + lm[12].y) / 2);
+      for (const [k, kn, hp] of [['r', lm[26], lm[24]], ['l', lm[25], lm[23]]]) {
+        if (kn.visibility < 0.35 || hp.visibility < 0.35) continue; p.warn = false;
+        const r = (kn.y - hy) / torso;
+        if (r < 0.5 && !s[k]) { s[k] = true; n++; } else if (r > 0.75) s[k] = false;
+      }
+    }
+  }
+  return n;
+}
+
+const E = createEngine({
+  title: 'Entrenador',
+  desc: 'Una rutina de <b>5 ejercicios</b> de 30 segundos: saltos de tijera, sentadillas, brazos arriba, rodillas arriba y saltos. Antes de cada uno verás cómo se hace.<br>La cámara cuenta tus repeticiones y calcula las calorías aproximadas. Guarda tu mejor marca. Se puede entrenar de a dos.<br>Colócate <b>lejos de la cámara</b> para que se vea casi todo el cuerpo.<br>Sin cámara (para probar): <b>Espacio</b> suma una repetición (J2: <b>F</b>).',
+  music: 'runner', maxPlayers: 2, kbMax: 2, touchOk: false, kbLabel: 'Teclado (Espacio / F = repetición)',
+  hint: 'Después: lejos de la cámara, que se vea el cuerpo',
+  start(E) {
+    pl = Array.from({length: E.N}, (_, i) => ({i, reps: Array(EX.length).fill(0), st: {}, pulse: 0, warn: false}));
+    el = -PRE; lastSec = 99; lastSeg = -1; recordMsg = ''; fx.clear(); best = +localStorage.getItem('fit_best') || 0;
+    if (!kk) kk = makeKeys();
+  },
+  update(E, dt) {
+    fx.update(dt); el += dt;
+    if (el >= TOTAL) {
+      const top = Math.max(...pl.map(p => p.reps.reduce((a, b) => a + b, 0)));
+      if (top > best) { localStorage.setItem('fit_best', top); recordMsg = best ? '🏆 ¡Nuevo récord personal! Antes: ' + best + ' repeticiones' : '🏆 Primera marca guardada: ' + top + ' repeticiones'; }
+      else recordMsg = 'Tu récord: ' + best + ' repeticiones';
+      E.over(); sfx.clear(); return;
+    }
+    const idx = Math.max(0, Math.floor(el / SEG)), within = el - idx * SEG, working = el >= 0 && within >= INTRO;
+    if (idx !== lastSeg) { lastSeg = idx; pl.forEach(p => { p.st = {}; p.warn = false; }); if (el >= 0) sfx.star(); }
+    if (el < 0 || !working) { const sec = Math.ceil(el < 0 ? -el : INTRO - within); if (sec !== lastSec && sec <= 3) sfx.pass(); lastSec = sec; if (E.usingCam) E.T.forEach(t => { t.edge = false; }); }
+    else {
+      const left = Math.ceil(WORK - (within - INTRO)); if (left !== lastSec) { lastSec = left; if (left <= 3) sfx.pass(); }
+      for (const p of pl) {
+        p.pulse = Math.max(0, p.pulse - dt * 3);
+        const n = detect(E, p, EX[idx], E.T[p.i]);
+        if (n) { p.reps[idx] += n; p.pulse = 1; sfx.coin(); fx.ring(150 + p.i * 400, 400, 70, COLORS[p.i]); fx.sparks(150 + p.i * 400, 400, 6, COLORS[p.i], 200); }
+      }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#12112e'); g.addColorStop(1, '#1d1a45'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      const rg = b.createRadialGradient(W / 2, 260, 20, W / 2, 260, 480); rg.addColorStop(0, '#7048e826'); rg.addColorStop(1, '#0000'); b.fillStyle = rg; b.fillRect(0, 0, W, H);
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) { E.drawFeed(c, 0.5); for (let i = 0; i < E.N; i++) E.drawSkeleton(c, i, 5); }
+    if (playing(E) && E.state !== 'over') {
+      const idx = clamp(Math.floor(el / SEG), 0, EX.length - 1), within = el - idx * SEG, ex = EX[idx], working = el >= 0 && within >= INTRO;
+      /* barra de progreso general */
+      c.fillStyle = '#ffffff22'; c.fillRect(0, 0, W, 8); c.fillStyle = '#69db7c'; c.fillRect(0, 0, W * clamp(el / TOTAL, 0, 1), 8);
+      for (let k = 1; k < EX.length; k++) { c.fillStyle = '#0a0d1a'; c.fillRect(W * k / EX.length - 1, 0, 2, 8); }
+      if (working) {
+        E.panel(W / 2 - 250, 22, 500, 70); E.bigText(ex.name, W / 2, 62, 34, '#fff'); c.font = '600 14px system-ui'; c.textAlign = 'center'; c.fillStyle = '#cbd5e1'; c.fillText((idx + 1) + ' de ' + EX.length + ' · ' + ex.how.slice(0, 64), W / 2, 84);
+        const left = WORK - (within - INTRO), fr = clamp(left / WORK, 0, 1);
+        c.strokeStyle = '#ffffff22'; c.lineWidth = 9; c.beginPath(); c.arc(W - 70, 70, 36, 0, 7); c.stroke(); c.strokeStyle = left < 5 ? '#ff6b6b' : '#ffd43b'; c.beginPath(); c.arc(W - 70, 70, 36, -Math.PI / 2, -Math.PI / 2 + fr * Math.PI * 2); c.stroke();
+        c.font = '800 28px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(Math.ceil(left), W - 70, 80);
+        E.panel(W - 200, 130, 170, 200); figure(c, W - 115, 300, 1.15, ex.id, el, '#ffd43b'); c.font = '700 12px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('Así se hace', W - 115, 322);
+        pl.forEach((p, i) => {
+          const x = 24 + i * 330, tot = p.reps.reduce((a, b) => a + b, 0), kcal = p.reps.reduce((a, r, k) => a + r * EX[k].kcal, 0);
+          E.panel(x, 380, 300, 140); c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(x, 380, 8, 140, [12, 0, 0, 12]); c.fill();
+          c.textAlign = 'left'; c.font = '700 14px system-ui'; c.fillStyle = COLORS[i]; c.fillText(NAMES[i] + ' · repeticiones', x + 22, 404);
+          c.save(); c.translate(x + 22, 490); const sc = 1 + p.pulse * 0.25; c.scale(sc, sc); c.font = '900 92px system-ui'; c.lineWidth = 6; c.strokeStyle = '#000a'; c.strokeText(p.reps[idx], 0, 0); c.fillStyle = '#fff'; c.fillText(p.reps[idx], 0, 0); c.restore();
+          c.textAlign = 'right'; c.font = '700 16px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('Total ' + tot, x + 285, 450); c.fillStyle = '#ff9f43'; c.fillText(kcal.toFixed(1) + ' kcal', x + 285, 476);
+          if (p.warn && E.usingCam) { c.textAlign = 'left'; c.font = '700 13px system-ui'; c.fillStyle = '#ff8787'; c.fillText('No veo tus rodillas: aléjate', x + 22, 504 + 10); }
+        });
+      } else {
+        c.fillStyle = '#0a0d1ad0'; c.fillRect(0, 0, W, H);
+        const t = el < 0 ? -el : INTRO - within, nx = EX[el < 0 ? 0 : idx];
+        E.bigText(el < 0 ? '¡PREPÁRATE!' : 'SIGUIENTE EJERCICIO', W / 2, 90, 30, '#cbd5e1'); E.bigText(nx.name, W / 2, 150, 56, '#ffd43b');
+        c.font = '600 18px system-ui'; c.textAlign = 'center'; c.fillStyle = '#e2e8f0'; c.fillText(nx.how, W / 2, 186);
+        figure(c, W / 2, 440, 2.5, nx.id, el + 5, '#fff');
+        E.bigText(Math.ceil(t) + '', W - 120, 130, 90, '#69db7c');
+        if (el >= 0 && idx > 0) { c.font = '700 16px system-ui'; c.fillStyle = '#94a3b8'; c.textAlign = 'left'; c.fillText('Anterior: ' + EX[idx - 1].name + ' · ' + pl.map(p => NAMES[p.i] + ' ' + p.reps[idx - 1]).join(' · '), 24, 520); }
+      }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (E.state === 'over') {
+      E.ranking(rankRows(pl.map(p => p.reps.reduce((a, b) => a + b, 0)), (s, i) => s + ' repeticiones · ' + pl[i].reps.reduce((a, r, k) => a + r * EX[k].kcal, 0).toFixed(0) + ' kcal'), '¡RUTINA COMPLETA!');
+      c.textAlign = 'center'; c.font = '600 15px system-ui'; c.fillStyle = '#e2e8f0';
+      pl.forEach((p, i) => c.fillText(NAMES[i] + ': ' + EX.map((e, k) => e.short + ' ' + p.reps[k]).join(' · '), W / 2, 346 + i * 24));
+      E.bigText(recordMsg, W / 2, 346 + pl.length * 24 + 36, 24, recordMsg[0] === '🏆' ? '#ffd43b' : '#cbd5e1');
+    }
+  },
+  onKey() {},
+});
+window.__fitness = () => ({pl, el, EX, skip: t => { el = t; }});
+</script>
+</body>
+</html>

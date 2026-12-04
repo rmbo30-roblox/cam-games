@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Esquiva bolas</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {IMG, loadSprites, RUNNER_SPRITES} from './sprites.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {lat, KBM, makeKeys, makePointer, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+loadSprites(RUNNER_SPRITES);
+
+const GY = 452, JUMP_T = 0.72, JUMP_H = 118;
+const CN = ['red', 'blue', 'yellow', 'green'];
+let players = [], balls = [], elapsed = 0, spawnT = 1.2, comboQ = [], pops = [], bgCache = null, kk = null, pointer = null, runPh = 0, endT = 0;
+
+function addBall(kind, x) {
+  const sp = 340 + Math.min(260, elapsed * 4.2);
+  if (kind === 'lob') balls.push({kind, x: x ?? 140 + Math.random() * 540, y: -40, t: 0, T: 1.15, r: 24, rot: 0, tx: 0, dead: false});
+  else balls.push({kind, x: 1010, y: kind === 'low' ? GY - 17 : GY - 84, vx: -sp * (kind === 'high' ? 1.08 : 1), r: kind === 'low' ? 17 : 19, rot: 0, dead: false, passed: []});
+}
+function hurt(E, p, b) {
+  p.lives--; p.inv = 1.5; sfx.hurt(); p.combo = 0; fx.boom(b.x, b.y, 90, E.q); fx.shake && fx.shake(0.18); b.dead = true;
+  if (p.lives <= 0) { p.lives = 0; p.deadAt = elapsed; fx.boom(p.x, GY - 60, 130, E.q); }
+}
+function hitbox(p) { const foot = GY - p.air; return {x0: p.x - 17, x1: p.x + 17, y0: foot - (p.duck ? 54 : 104), y1: foot}; }
+function hits(b, h) { const cx = clamp(b.x, h.x0, h.x1), cy = clamp(b.y, h.y0, h.y1); return Math.hypot(b.x - cx, b.y - cy) < b.r - 2; }
+
+const E = createEngine({
+  title: 'Esquiva bolas',
+  desc: '¡Te lanzan pelotas! <b>Salta</b> las que ruedan por el suelo, <b>agáchate</b> bajo las que vuelan a la altura de la cabeza y <b>muévete a los lados</b> para esquivar las que caen del cielo (¡mira la sombra roja!).<br>Tienes 3 vidas; cada vez llegan más rápido. Gana quien aguante más tiempo.<br>Sin cámara: <b>← →</b> mover · <b>Espacio / ↑</b> saltar · <b>↓</b> agacharse (J2: A D · F · S), o <b>ratón / dedo</b> (mover; toca arriba para saltar y abajo para agacharte).',
+  music: 'boss', maxPlayers: 4, kbMax: 2, touchOk: true, kbLabel: 'Teclado / ratón (J1: ← → Espacio ↓ · J2: A D F S)',
+  hint: 'Después: salta, agáchate e inclínate a los lados',
+  start(E) {
+    players = Array.from({length: E.N}, (_, i) => ({i, x: 130 + i * 96 + (E.N === 1 ? 140 : 0), air: 0, ay: 0, duck: false, lives: 3, inv: 0, score: 0, dodged: 0, combo: 0, deadAt: -1, tx: 0}));
+    balls = []; pops = []; fx.clear(); elapsed = 0; spawnT = 1.4; endT = 0;
+    if (!kk) { kk = makeKeys(); } if (!pointer) pointer = makePointer(E);
+  },
+  update(E, dt) {
+    fx.update(dt); elapsed += dt; runPh += dt * 11;
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    spawnT -= dt;
+    if (spawnT <= 0) {
+      const lv = Math.min(1, elapsed / 90), r = Math.random();
+      if (r < 0.34) addBall('low'); else if (r < 0.62) addBall('high'); else if (r < 0.82 + (E.N > 1 ? 0.05 : 0)) addBall('lob', players.length ? 120 + Math.random() * 560 : null);
+      else { addBall(Math.random() < 0.5 ? 'low' : 'high'); const second = balls[balls.length - 1].kind === 'low' ? 'high' : 'low'; setTimeout(() => { if (E.state === 'play') addBall(second); }, 330 - lv * 90); }
+      if (elapsed > 30 && Math.random() < 0.3) addBall('lob', 100 + Math.random() * 600);
+      spawnT = Math.max(0.5, 1.35 - elapsed * 0.01) * (0.8 + Math.random() * 0.5);
+    }
+    for (const p of players) {
+      p.inv = Math.max(0, p.inv - dt);
+      if (p.lives <= 0) continue;
+      let tx = p.x, jump = false; p.duck = false;
+      if (E.usingCam) {
+        const t = E.T[p.i];
+        if (t && t.present) { tx = 100 + (lat(E, p.i) * 0.5 + 0.5) * 560; p.duck = !!t.duck; if (t.edge) { t.edge = false; jump = true; } }
+      } else {
+        const k = KBM[p.i], ax = kk.axis(p.i, 'l', 'r');
+        if (p.i === 0 && pointer.has && !ax) { tx = clamp(pointer.x, 90, 700); p.duck = pointer.down && pointer.y > 330; if (pointer.down && pointer.y < 250 && !p.air) jump = true; }
+        else tx = clamp(p.x + ax * 360, 90, 700);
+        if (kk.took(k.a) || kk.took(k.u)) jump = true; if (kk[k.d]) p.duck = true;
+      }
+      if (jump && p.air <= 0 && !p.duck) { p.jt = JUMP_T; sfx.jump(); fx.sparks(p.x, GY, 5, '#fff', 150); }
+      if (p.jt > 0) { p.jt -= dt; p.air = JUMP_H * Math.sin(Math.PI * clamp(1 - p.jt / JUMP_T, 0, 1)); if (p.jt <= 0) { p.air = 0; p.jt = 0; } }
+      p.x += (clamp(tx, 90, 700) - p.x) * Math.min(1, dt * (E.usingCam ? 9 : 7));
+    }
+    for (const b of balls) {
+      b.rot += dt * 8;
+      if (b.kind === 'lob') {
+        b.t += dt; const k = b.t / b.T; b.y = -40 + (GY - 20 + 40) * k * k; if (k >= 1) { b.dead = true; b.landed = true; fx.boom(b.x, GY - 6, 70, E.q); sfx.thud(); fx.shake && fx.shake(0.08); }
+      } else { b.x += b.vx * dt; if (b.x < -60) b.dead = true; }
+      for (const p of players) {
+        if (p.lives <= 0) continue;
+        if (b.kind !== 'lob' && !b.dead && !b.passed[p.i] && b.x < p.x - 22) { b.passed[p.i] = true; p.dodged++; p.combo++; const pts = 10 + Math.min(20, p.combo * 2); p.score += pts; sfx.pass(); if (p.combo > 3) pops.push({x: p.x, y: GY - 150 - p.i * 6, t: 0.7, txt: 'x' + p.combo, col: COLORS[p.i]}); }
+        if (p.inv > 0) continue;
+        if (b.landed) { if (Math.abs(b.x - p.x) < 40 && p.air < 24) hurt(E, p, b); }          // aterrizó encima del jugador
+        else if (!b.dead && hits(b, hitbox(p))) hurt(E, p, b);
+      }
+    }
+    balls = balls.filter(b => !b.dead);
+    if (players.every(p => p.lives <= 0)) { endT += dt; if (endT > 1.2) { E.over(); sfx.over(); } }
+    else for (const p of players) if (p.lives > 0 && Math.floor(elapsed) !== Math.floor(elapsed - dt)) p.score += 2;      // un poquito por sobrevivir
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, GY); g.addColorStop(0, '#1b1440'); g.addColorStop(1, '#3a2a78'); b.fillStyle = g; b.fillRect(0, 0, W, GY);
+      for (let k = 0; k < 60; k++) { b.fillStyle = `rgba(255,255,255,${0.1 + (k % 5) * 0.06})`; b.fillRect((k * 151) % W, (k * 47) % 260, 2, 2); }
+      b.fillStyle = '#0e0a26'; for (let k = 0; k < 24; k++) { const x = k * 42 + 6; b.beginPath(); b.arc(x, 322 + (k % 3) * 5, 13, 0, 7); b.fill(); b.fillRect(x - 14, 322 + (k % 3) * 5, 28, 70); }
+      b.fillStyle = '#ffd43b'; b.fillRect(0, 296, W, 4); b.fillStyle = '#ffd43b44'; b.fillRect(0, 300, W, 8);
+      g = b.createLinearGradient(0, GY, 0, H); g.addColorStop(0, '#c98a4b'); g.addColorStop(1, '#8a5a2b'); b.fillStyle = g; b.fillRect(0, GY, W, H - GY);
+      b.fillStyle = '#ffffff55'; b.fillRect(0, GY, W, 3);
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.1);
+    c.strokeStyle = '#00000025'; c.lineWidth = 2; for (let k = -1; k < 14; k++) { const x = ((k * 90 - runPh * 14) % 1260 + 1260) % 1260 - 150; c.beginPath(); c.moveTo(x, GY + 4); c.lineTo(x - 70, H); c.stroke(); }
+    if (playing(E)) {
+      for (const b of balls) if (b.kind === 'lob') { const k = b.t / b.T; c.fillStyle = `rgba(255,70,70,${0.18 + k * 0.4})`; c.beginPath(); c.ellipse(b.x, GY + 10, 14 + k * 30, 5 + k * 8, 0, 0, 7); c.fill(); c.strokeStyle = `rgba(255,120,120,${0.4 + k * 0.5})`; c.lineWidth = 2; c.stroke(); }
+      for (const p of players) {
+        const foot = GY - p.air, cn = CN[p.i % 4], dead = p.lives <= 0;
+        c.fillStyle = `rgba(0,0,0,${0.3 * (1 - p.air / 160)})`; c.beginPath(); c.ellipse(p.x, GY + 6, 26 - p.air * 0.08, 7, 0, 0, 7); c.fill();
+        c.save(); if (dead) c.globalAlpha = 0.2; else if (p.inv > 0 && Math.floor(p.inv * 14) % 2) c.globalAlpha = 0.35;
+        const fr = p.duck ? 'duck' : p.air > 0 ? 'jump' : 'run' + (Math.floor(runPh * 0.7) % 6), im = IMG['player_' + cn + '_' + fr];
+        if (im) c.drawImage(im, p.x - 80, foot - 160 * 0.94, 160, 160);
+        else { c.fillStyle = COLORS[p.i]; c.beginPath(); c.roundRect(p.x - 17, foot - (p.duck ? 54 : 104), 34, p.duck ? 54 : 104, 12); c.fill(); }
+        c.restore();
+        if (E.N > 1 && !dead) { c.font = '700 12px system-ui'; c.textAlign = 'center'; c.fillStyle = COLORS[p.i]; c.fillText(NAMES[p.i], p.x, foot - (p.duck ? 64 : 116)); }
+      }
+      for (const b of balls) {
+        c.save(); c.translate(b.x, b.y); c.rotate(b.rot);
+        if (b.kind === 'high' || b.kind === 'lob') { c.globalAlpha = 0.35; c.fillStyle = '#ffb703'; for (let k = 1; k < 5; k++) { c.beginPath(); c.arc(b.kind === 'lob' ? 0 : k * 18, b.kind === 'lob' ? -k * 16 : 0, b.r - k * 3, 0, 7); c.fill(); } c.globalAlpha = 1; }
+        const gr = c.createRadialGradient(-b.r * 0.35, -b.r * 0.35, 2, 0, 0, b.r * 1.1); gr.addColorStop(0, b.kind === 'low' ? '#ff9d9d' : b.kind === 'high' ? '#ffd27d' : '#ffa0ff'); gr.addColorStop(1, b.kind === 'low' ? '#c92a2a' : b.kind === 'high' ? '#e67700' : '#862e9c');
+        c.fillStyle = gr; c.beginPath(); c.arc(0, 0, b.r, 0, 7); c.fill(); c.strokeStyle = '#0006'; c.lineWidth = 2; c.stroke();
+        c.strokeStyle = '#ffffff90'; c.lineWidth = 2; c.beginPath(); c.arc(0, 0, b.r * 0.62, 0.4, 2.6); c.stroke(); c.beginPath(); c.moveTo(-b.r, 0); c.lineTo(b.r, 0); c.stroke();
+        c.restore();
+      }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 24, q.col); c.globalAlpha = 1; }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) { hud(E, c, E.N, '', i => players[i].score, i => '♥'.repeat(players[i].lives)); c.textAlign = 'right'; c.font = '800 22px system-ui'; c.fillStyle = '#ffd43b'; c.fillText(Math.floor(elapsed) + ' s', W - 18, 38); }
+    if (E.state === 'over') E.ranking(rankRows(players.map(p => p.score), (s, i) => s + ' pts · ' + players[i].dodged + ' esquivadas'), '¡TE DIERON!');
+  },
+  onKey() {},
+});
+window.__esquivabolas = () => ({players, balls, elapsed});
+</script>
+</body>
+</html>

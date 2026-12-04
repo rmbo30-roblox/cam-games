@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Invasores</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {lat, KBM, makeKeys, makePointer, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+
+/* ---- sprites de píxeles (dos cuadros de animación cada uno) ---- */
+const SPR = {
+  squid: [['...XX...', '..XXXX..', '.XXXXXX.', 'XX.XX.XX', 'XXXXXXXX', '..X..X..', '.X.XX.X.', 'X.X..X.X'], ['...XX...', '..XXXX..', '.XXXXXX.', 'XX.XX.XX', 'XXXXXXXX', '.X.XX.X.', 'X......X', '.X....X.']],
+  crab: [['..X.....X..', '...X...X...', '..XXXXXXX..', '.XX.XXX.XX.', 'XXXXXXXXXXX', 'X.XXXXXXX.X', 'X.X.....X.X', '...XX.XX...'], ['..X.....X..', 'X..X...X..X', 'X.XXXXXXX.X', 'XXX.XXX.XXX', 'XXXXXXXXXXX', '.XXXXXXXXX.', '..X.....X..', '.X.......X.']],
+  octo: [['....XXXX....', '.XXXXXXXXXX.', 'XXXXXXXXXXXX', 'XXX..XX..XXX', 'XXXXXXXXXXXX', '...XX..XX...', '..XX.XX.XX..', 'XX........XX'], ['....XXXX....', '.XXXXXXXXXX.', 'XXXXXXXXXXXX', 'XXX..XX..XXX', 'XXXXXXXXXXXX', '..XXX..XXX..', '.XX..XX..XX.', '..XX....XX..']],
+};
+const TYPES = [{k: 'squid', col: '#e599f7', pts: 30}, {k: 'crab', col: '#74c0fc', pts: 20}, {k: 'crab', col: '#74c0fc', pts: 20}, {k: 'octo', col: '#8ce99a', pts: 10}, {k: 'octo', col: '#8ce99a', pts: 10}];
+const PX = 3, imgCache = {};
+function spr(k, f, col) {
+  const key = k + f + col; if (imgCache[key]) return imgCache[key];
+  const rows = SPR[k][f], cv = document.createElement('canvas'); cv.width = rows[0].length * PX; cv.height = rows.length * PX; const g = cv.getContext('2d');
+  g.fillStyle = col; rows.forEach((r, y) => [...r].forEach((ch, x) => { if (ch === 'X') g.fillRect(x * PX, y * PX, PX, PX); }));
+  g.fillStyle = '#ffffff40'; rows.forEach((r, y) => { if (y < 2) [...r].forEach((ch, x) => { if (ch === 'X') g.fillRect(x * PX, y * PX, PX, 1); }); });
+  return imgCache[key] = cv;
+}
+
+const ACOLS = 11, AROWS = 5, GX = 52, GY = 38, SHIP_Y = 498, BN_Y = 420, BC = 4, BNW = 20, BNH = 12;
+let aliens = [], fxo = 0, fyo = 0, adir = 1, stepT = 0, frame = 0, players = [], pb = [], ab = [], bunkers = [], ufo = null, ufoT = 20, fireT = 1, wave = 1, waveT = 0, pops = [], bgCache = null, kk = null, pointer = null, endT = 0;
+
+function buildWave() {
+  aliens = []; for (let r = 0; r < AROWS; r++) for (let c = 0; c < ACOLS; c++) aliens.push({c, r, t: TYPES[r], alive: true});
+  fxo = 110; fyo = 74 + Math.min(wave - 1, 5) * 20; adir = 1; stepT = 1.2; frame = 0; pb = []; ab = []; waveT = 2.0; fireT = 1.5;
+  bunkers = [];
+  for (let b = 0; b < 4; b++) {
+    const g = new Uint8Array(BNW * BNH).fill(1);
+    for (let y = 0; y < BNH; y++) for (let x = 0; x < BNW; x++) {
+      if (y < 3 && (x < 3 - y || x >= BNW - 3 + y)) g[y * BNW + x] = 0;             // esquinas redondeadas
+      if (y >= 8 && x >= 7 && x < 13) g[y * BNW + x] = 0;                          // arco inferior
+    }
+    bunkers.push({x: 150 + b * 220 - BNW * BC / 2, y: BN_Y, g});
+  }
+}
+function alienPos(a) { return {x: fxo + a.c * GX, y: fyo + a.r * GY}; }
+function hitBunker(x, y, r = 2) {
+  for (const b of bunkers) {
+    const cx = Math.floor((x - b.x) / BC), cy = Math.floor((y - b.y) / BC);
+    if (cx < 0 || cy < 0 || cx >= BNW || cy >= BNH || !b.g[cy * BNW + cx]) continue;
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      const xx = cx + dx, yy = cy + dy; if (xx < 0 || yy < 0 || xx >= BNW || yy >= BNH) continue;
+      if (dx * dx + dy * dy <= r * r + (Math.random() < 0.4 ? 1 : -1)) b.g[yy * BNW + xx] = 0;
+    }
+    return true;
+  }
+  return false;
+}
+function killPlayer(E, p) {
+  p.lives--; p.inv = 2.2; sfx.hurt(); fx.boom(p.x, SHIP_Y, 100, E.q); fx.shake && fx.shake(0.2);
+  if (p.lives <= 0) { p.lives = 0; fx.boom(p.x, SHIP_Y, 140, E.q); }
+}
+
+const E = createEngine({
+  title: 'Invasores',
+  desc: '¡Defiende la Tierra! <b>Inclínate o da pasos</b> a los lados para mover tu nave: dispara sola. <b>Levanta un brazo</b> para disparar en ráfaga.<br>Los búnkeres te protegen pero se desgastan. Los de arriba valen más; el platillo rojo da puntos extra. Si bajan hasta ti, pierdes.<br>Sin cámara: <b>← →</b> + <b>Espacio</b> (ráfaga) · J2: <b>A D</b> + <b>F</b>; o <b>ratón / dedo</b>.',
+  music: 'night', maxPlayers: 2, kbMax: 2, touchOk: true, kbLabel: 'Teclado / ratón (J1: ← → Espacio · J2: A D F)',
+  hint: 'Después: inclínate a los lados; brazo arriba = ráfaga',
+  start(E) {
+    wave = 1; pops = []; ufo = null; ufoT = 18; endT = 0; fx.clear();
+    players = Array.from({length: E.N}, (_, i) => ({i, x: 480 + (i - (E.N - 1) / 2) * 240, tx: 480, lives: 3, score: 0, cd: 0.3, inv: 0, kills: 0}));
+    buildWave(); if (!kk) kk = makeKeys(); if (!pointer) pointer = makePointer(E);
+  },
+  update(E, dt) {
+    fx.update(dt); waveT = Math.max(0, waveT - dt);
+    pops.forEach(q => { q.t -= dt; q.y -= 36 * dt; }); pops = pops.filter(q => q.t > 0);
+    /* ---- naves ---- */
+    for (const p of players) {
+      p.inv = Math.max(0, p.inv - dt); p.cd -= dt; if (p.lives <= 0) continue;
+      let rapid = false;
+      if (E.usingCam) { const t = E.T[p.i]; if (t && t.present) { p.tx = 480 + lat(E, p.i) * 440; rapid = t.armRon || t.armLon; } }
+      else {
+        const k = KBM[p.i], ax = kk.axis(p.i, 'l', 'r');
+        if (p.i === 0 && pointer.has && !ax) { p.tx = pointer.x; rapid = pointer.down; } else p.tx = clamp(p.tx + ax * 440 * dt, 0, 960);
+        rapid = rapid || !!kk[k.a] || !!kk[k.u];
+      }
+      p.tx = clamp(p.tx, 40, 920); p.x += (p.tx - p.x) * Math.min(1, dt * 14);
+      if (p.cd <= 0 && waveT < 1.4 && pb.filter(b => b.i === p.i).length < 5) { pb.push({x: p.x, y: SHIP_Y - 18, i: p.i}); p.cd = rapid ? 0.17 : 0.45; sfx.slice(); }
+    }
+    /* ---- formación ---- */
+    const alive = aliens.filter(a => a.alive);
+    if (waveT < 1.0) {
+      stepT -= dt;
+      if (stepT <= 0) {
+        stepT = clamp(0.012 * alive.length + 0.035 - (wave - 1) * 0.012, 0.035, 0.75); frame ^= 1; sfx.pass();
+        let minX = 1e9, maxX = -1e9; for (const a of alive) { const x = alienPos(a).x; minX = Math.min(minX, x); maxX = Math.max(maxX, x); }
+        const dx = adir * (9 + wave);
+        if (maxX + dx > 925 || minX + dx < 35) { fyo += 20; adir *= -1; } else fxo += dx;
+      }
+      fireT -= dt;
+      if (fireT <= 0 && alive.length && ab.length < 3 + wave) {
+        fireT = Math.max(0.35, 1.15 - wave * 0.1 - (55 - alive.length) * 0.006) * (0.7 + Math.random() * 0.6);
+        const cols = [...new Set(alive.map(a => a.c))], c = cols[Math.floor(Math.random() * cols.length)], low = alive.filter(a => a.c === c).sort((a, b) => b.r - a.r)[0], pos = alienPos(low);
+        ab.push({x: pos.x, y: pos.y + 14, vy: 240 + wave * 22, t: 0, z: Math.random() < 0.5});
+      }
+      ufoT -= dt; if (ufoT <= 0 && !ufo) { const d = Math.random() < 0.5 ? 1 : -1; ufo = {x: d > 0 ? -40 : 1000, d, v: 150}; ufoT = 22 + Math.random() * 12; }
+    }
+    if (ufo) { ufo.x += ufo.d * ufo.v * dt; if (ufo.x < -80 || ufo.x > 1040) ufo = null; }
+    /* ---- balas de jugadores ---- */
+    for (const b of pb) {
+      const n = Math.ceil(640 * dt / 4); for (let s = 0; s < n && !b.dead; s++) {
+        b.y -= 640 * dt / n;
+        if (b.y < 52) { b.dead = true; break; }
+        if (hitBunker(b.x, b.y, 1)) { b.dead = true; break; }
+        if (ufo && Math.abs(b.x - ufo.x) < 28 && Math.abs(b.y - 66) < 14) {
+          const pts = [50, 100, 150, 300][Math.floor(Math.random() * 4)]; players[b.i].score += pts; b.dead = true; sfx.star(); fx.boom(ufo.x, 66, 80, E.q); pops.push({x: ufo.x, y: 80, t: 1.1, txt: '+' + pts, col: '#ff6b6b'}); ufo = null; break;
+        }
+        for (const a of alive) {
+          if (!a.alive) continue; const pos = alienPos(a);
+          if (Math.abs(b.x - pos.x) < 19 && Math.abs(b.y - pos.y) < 14) {
+            a.alive = false; b.dead = true; const pl = players[b.i]; pl.score += a.t.pts; pl.kills++; sfx.boom();
+            fx.sparks(pos.x, pos.y, 10, a.t.col, 280); fx.ring(pos.x, pos.y, 36, a.t.col); fx.boom(pos.x, pos.y, 36, 2);
+            break;
+          }
+        }
+      }
+    }
+    pb = pb.filter(b => !b.dead);
+    /* ---- balas enemigas ---- */
+    for (const b of ab) {
+      b.t += dt; const n = Math.ceil(b.vy * dt / 4);
+      for (let s = 0; s < n && !b.dead; s++) {
+        b.y += b.vy * dt / n; if (b.y > 540) { b.dead = true; break; }
+        if (hitBunker(b.x, b.y + 8)) { b.dead = true; break; }
+        for (const p of players) if (p.lives > 0 && p.inv <= 0 && Math.abs(b.x - p.x) < 22 && b.y > SHIP_Y - 16 && b.y < SHIP_Y + 14) { b.dead = true; killPlayer(E, p); break; }
+      }
+    }
+    ab = ab.filter(b => !b.dead);
+    /* ---- fin de oleada / partida ---- */
+    if (!aliens.some(a => a.alive)) {
+      sfx.clear(); players.forEach(p => { if (p.lives > 0) p.score += 100; }); wave++; buildWave(); pops.push({x: 480, y: 300, t: 1.6, txt: '¡OLEADA ' + wave + '!', col: '#ffd43b'});
+    }
+    const invaded = aliens.some(a => a.alive && alienPos(a).y > 474), dead = players.every(p => p.lives <= 0);
+    if (invaded || dead) { endT += dt; if (invaded && endT === dt) { fx.boom(480, 500, 160, E.q); sfx.boom(); } if (endT > 1.1) { E.over(); sfx.over(); } }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#05030f'); g.addColorStop(1, '#14103a'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      for (let k = 0; k < 140; k++) { b.fillStyle = `rgba(255,255,255,${0.15 + (k % 6) * 0.1})`; const s = k % 9 === 0 ? 3 : 2; b.fillRect((k * 131) % W, (k * 71) % H, s, s); }
+      b.fillStyle = '#51cf66'; b.fillRect(0, 528, W, 3); b.fillStyle = '#51cf6644'; b.fillRect(0, 531, W, 9);
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.1);
+    if (playing(E)) {
+      for (const a of aliens) if (a.alive) { const im = spr(a.t.k, frame, a.t.col), p = alienPos(a); c.drawImage(im, p.x - im.width / 2, p.y - im.height / 2); }
+      for (const b of bunkers) { c.fillStyle = '#51cf66'; for (let y = 0; y < BNH; y++) for (let x = 0; x < BNW; x++) if (b.g[y * BNW + x]) c.fillRect(b.x + x * BC, b.y + y * BC, BC, BC); c.fillStyle = '#ffffff30'; for (let x = 0; x < BNW; x++) if (b.g[x + 3 * BNW]) c.fillRect(b.x + x * BC, b.y + 12, BC, 1); }
+      if (ufo) { c.save(); c.translate(ufo.x, 66); c.fillStyle = '#ff6b6b'; c.beginPath(); c.ellipse(0, 0, 26, 10, 0, 0, 7); c.fill(); c.fillStyle = '#ffa8a8'; c.beginPath(); c.ellipse(0, -8, 12, 9, 0, Math.PI, 0); c.fill(); c.fillStyle = '#ffe066'; for (let k = -2; k <= 2; k++) { c.globalAlpha = 0.5 + 0.5 * Math.sin(performance.now() / 90 + k); c.fillRect(k * 9 - 2, -1, 4, 4); } c.globalAlpha = 1; c.restore(); }
+      for (const b of pb) { c.fillStyle = COLORS[b.i]; c.shadowColor = COLORS[b.i]; c.shadowBlur = E.q < 2 ? 10 : 0; c.fillRect(b.x - 2, b.y - 8, 4, 16); c.shadowBlur = 0; }
+      for (const b of ab) { c.fillStyle = '#ffa94d'; for (let k = 0; k < 4; k++) c.fillRect(b.x - 3 + (((Math.floor(b.t * 14) + k + (b.z ? 1 : 0)) & 1) ? 3 : -3) * 0.5, b.y - 8 + k * 4, 4, 4); }
+      for (const p of players) {
+        if (p.lives <= 0) continue; if (p.inv > 0 && Math.floor(p.inv * 12) % 2) continue;
+        c.save(); c.translate(p.x, SHIP_Y); const col = COLORS[p.i];
+        c.fillStyle = col; c.shadowColor = col; c.shadowBlur = E.q < 2 ? 12 : 0;
+        c.beginPath(); c.moveTo(0, -20); c.lineTo(6, -8); c.lineTo(22, -2); c.lineTo(22, 12); c.lineTo(-22, 12); c.lineTo(-22, -2); c.lineTo(-6, -8); c.closePath(); c.fill(); c.shadowBlur = 0;
+        c.fillStyle = '#ffffff55'; c.fillRect(-4, -14, 8, 10); c.fillStyle = '#0006'; c.fillRect(-22, 7, 44, 5);
+        c.restore();
+      }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 24, q.col); c.globalAlpha = 1; }
+      if (waveT > 0.6 && wave > 1) E.bigText('OLEADA ' + wave, 480, 300, 54, '#ffd43b');
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) { hud(E, c, E.N, '', i => players[i].score, i => '♥'.repeat(players[i].lives)); c.textAlign = 'right'; c.font = '800 20px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('Oleada ' + wave, W - 18, 36); }
+    if (E.state === 'over') E.ranking(rankRows(players.map(p => p.score), (s, i) => s + ' pts · ' + players[i].kills + ' invasores'), wave > 1 ? '¡DEFENDISTE ' + wave + ' OLEADAS!' : '¡LA TIERRA CAYÓ!');
+  },
+  onKey() {},
+});
+window.__invasores = () => ({players, aliens, pb, ab, wave, bunkers, pos: alienPos});
+</script>
+</body>
+</html>

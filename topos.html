@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Golpea topos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makePointer, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+
+const ROUND = 60, HOLES = [];
+for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) HOLES.push({x: 160 + c * 213, y: 215 + r * 125 - (r === 0 ? 0 : 0), r, c});
+let moles = [], score = [], combo = [], lastHit = [], timeLeft = ROUND, spawnT = 0, pops = [], bgCache = null, pointer = null, stars = [];
+
+function spawn(el) {
+  const free = HOLES.map((_, i) => i).filter(i => !moles.some(m => m.h === i)); if (!free.length) return;
+  const r = Math.random(), bomb = r < 0.14, gold = !bomb && r > 0.92;
+  moles.push({h: free[Math.floor(Math.random() * free.length)], t: 0, life: Math.max(0.75, 1.5 - el * 0.012) * (gold ? 0.7 : 1), bomb, gold, hit: false, hitT: 0});
+}
+const E = createEngine({
+  title: 'Golpea topos',
+  desc: '¡Los topos asoman por los agujeros! <b>Golpéalos con la mano</b> antes de que se escondan. El <b>topo dorado</b> vale mucho; <b>no toques los que llevan bomba</b>.<br>60 segundos y combos. Gana quien más puntos haga, aunque todos jueguen a la vez.<br>Sin cámara: <b>ratón</b> o <b>dedo</b> (1 jugador).',
+  music: 'runner', maxPlayers: 4, kbMax: 1, touchOk: true, kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (1 jugador)' : 'Ratón (1 jugador)',
+  hint: 'Después: golpea los topos con las manos',
+  start(E) { moles = []; pops = []; stars = []; fx.clear(); timeLeft = ROUND; spawnT = 0.5; score = Array(E.N).fill(0); combo = Array(E.N).fill(0); lastHit = Array(E.N).fill(-9); if (!pointer) pointer = makePointer(E); },
+  update(E, dt) {
+    fx.update(dt); timeLeft -= dt; if (timeLeft <= 0) { E.over(); sfx.clear(); return; }
+    const el = ROUND - timeLeft; spawnT -= dt; if (spawnT <= 0) { spawn(el); if (el > 20 && Math.random() < 0.5) spawn(el); spawnT = Math.max(0.3, 0.75 - el * 0.007); }
+    pops.forEach(q => { q.t -= dt; q.y -= 45 * dt; }); pops = pops.filter(q => q.t > 0);
+    for (const m of moles) { m.t += dt; if (m.hit) m.hitT += dt; }
+    moles = moles.filter(m => (m.hit ? m.hitT < 0.45 : m.t < m.life + 0.3));
+    const pts = [];
+    for (let i = 0; i < E.N; i++) {
+      if (E.usingCam) for (const s of ['R', 'L']) { const h = E.hand(i, s); if (h) pts.push([i, h.x, h.y]); }
+      else if (i === 0 && pointer.has) pts.push([0, pointer.x, pointer.y]);
+    }
+    for (const [i, x, y] of pts) for (const m of moles) {
+      if (m.hit) continue; const H = HOLES[m.h], up = Math.sin(clamp(m.t / m.life, 0, 1) * Math.PI) > 0.25 || m.t < 0.3;
+      if (!up) continue; if (Math.hypot(x - H.x, y - (H.y - 28)) < 62) {
+        m.hit = true; const now = performance.now() / 1000;
+        if (m.bomb) { score[i] = Math.max(0, score[i] - 20); combo[i] = 0; fx.boom(H.x, H.y - 20, 110, E.q); sfx.boom(); pops.push({x: H.x, y: H.y - 70, t: 1, txt: '-20', col: '#ff6b6b'}); }
+        else { combo[i] = now - lastHit[i] < 1 ? combo[i] + 1 : 1; lastHit[i] = now; const p = (m.gold ? 50 : 10) + (combo[i] > 1 ? 3 * combo[i] : 0); score[i] += p; sfx.slice(); if (combo[i] > 2) sfx.coin(); fx.ring(H.x, H.y - 30, 70, m.gold ? '#ffd43b' : COLORS[i]); fx.sparks(H.x, H.y - 30, 12, '#ffe066', 300); stars.push({x: H.x, y: H.y - 60, t: 0.5}); pops.push({x: H.x, y: H.y - 70, t: 0.8, txt: '+' + p + (combo[i] > 2 ? ' x' + combo[i] : ''), col: m.gold ? '#ffd43b' : COLORS[i]}); }
+      }
+    }
+    stars.forEach(s => s.t -= dt); stars = stars.filter(s => s.t > 0);
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, 180); g.addColorStop(0, '#7ec8ff'); g.addColorStop(1, '#d7f0ff'); b.fillStyle = g; b.fillRect(0, 0, W, 180);
+      b.fillStyle = '#7fc97f'; b.beginPath(); b.moveTo(0, 190); for (let x = 0; x <= W; x += 20) b.lineTo(x, 150 + Math.sin(x / 80) * 22); b.lineTo(W, 190); b.fill();
+      g = b.createLinearGradient(0, 160, 0, H); g.addColorStop(0, '#5fb35a'); g.addColorStop(1, '#3a8038'); b.fillStyle = g; b.fillRect(0, 170, W, H - 170);
+      b.strokeStyle = '#0002'; b.lineWidth = 2; for (let x = 0; x < W; x += 18) { b.beginPath(); b.moveTo(x, 180); b.lineTo(x + 6, 540); b.stroke(); }
+      for (const h of HOLES) {
+        b.fillStyle = '#0004'; b.beginPath(); b.ellipse(h.x, h.y + 4, 74, 24, 0, 0, 7); b.fill();
+        const dg = b.createRadialGradient(h.x, h.y - 6, 4, h.x, h.y, 70); dg.addColorStop(0, '#2b1a0c'); dg.addColorStop(1, '#6b4423'); b.fillStyle = dg; b.beginPath(); b.ellipse(h.x, h.y, 66, 20, 0, 0, 7); b.fill();
+        b.strokeStyle = '#8b5e34'; b.lineWidth = 4; b.stroke();
+      }
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.14);
+    if (playing(E)) {
+      const order = moles.slice().sort((a, b) => HOLES[a.h].y - HOLES[b.h].y);
+      for (const m of order) {
+        const h = HOLES[m.h]; let k = clamp(m.t / m.life, 0, 1), up = m.hit ? Math.max(0, 1 - m.hitT / 0.35) * 0.9 : Math.min(1, Math.sin(k * Math.PI) * 1.6);
+        const rise = 58 * up;
+        c.save(); c.beginPath(); c.rect(h.x - 90, h.y - 140, 180, 140 + 4); c.clip();
+        const by = h.y + 10 - rise;
+        c.fillStyle = m.bomb ? '#2b2f36' : m.gold ? '#ffd43b' : '#8b5a2b'; c.beginPath(); c.ellipse(h.x, by, 42, 50, 0, 0, 7); c.fill(); c.strokeStyle = '#0006'; c.lineWidth = 3; c.stroke();
+        c.fillStyle = m.bomb ? '#444a52' : m.gold ? '#fff0a8' : '#c99a6a'; c.beginPath(); c.ellipse(h.x, by + 14, 24, 20, 0, 0, 7); c.fill();
+        if (m.bomb) { c.fillStyle = '#ff6b6b'; for (let a = -2; a <= 2; a++) { c.beginPath(); c.moveTo(h.x + a * 14 - 5, by - 44); c.lineTo(h.x + a * 14, by - 60); c.lineTo(h.x + a * 14 + 5, by - 44); c.fill(); } }
+        c.fillStyle = '#fff'; for (const s of [-1, 1]) { c.beginPath(); c.arc(h.x + s * 15, by - 12, 9, 0, 7); c.fill(); c.stroke(); c.fillStyle = m.hit ? '#fff' : '#111'; c.beginPath(); c.arc(h.x + s * 15 + (m.hit ? 0 : 2), by - 12, 4, 0, 7); c.fill(); c.fillStyle = '#fff'; }
+        if (m.hit && !m.bomb) { c.strokeStyle = '#111'; c.lineWidth = 3; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(h.x + s * 15 - 6, by - 18); c.lineTo(h.x + s * 15 + 6, by - 6); c.moveTo(h.x + s * 15 + 6, by - 18); c.lineTo(h.x + s * 15 - 6, by - 6); c.stroke(); } }
+        c.fillStyle = m.bomb ? '#ff6b6b' : '#ff8fa3'; c.beginPath(); c.ellipse(h.x, by + 2, 9, 7, 0, 0, 7); c.fill();
+        c.fillStyle = '#fff'; c.fillRect(h.x - 8, by + 8, 7, 9); c.fillRect(h.x + 1, by + 8, 7, 9); c.strokeRect(h.x - 8, by + 8, 7, 9); c.strokeRect(h.x + 1, by + 8, 7, 9);
+        c.restore();
+        c.fillStyle = bgCache ? '#0000' : '#0000';
+        const dg = c.createLinearGradient(0, h.y - 4, 0, h.y + 20); dg.addColorStop(0, '#6b4423'); dg.addColorStop(1, '#4a2d14'); c.fillStyle = dg; c.beginPath(); c.ellipse(h.x, h.y + 6, 70, 20, 0, 0, Math.PI); c.fill();           // borde delantero
+      }
+      for (const s of stars) { c.save(); c.translate(s.x, s.y); c.rotate(s.t * 8); c.fillStyle = '#ffe066'; c.globalAlpha = Math.min(1, s.t * 3); for (let a = 0; a < 3; a++) { c.rotate(2.1); c.fillRect(-22, -4, 12, 8); } c.restore(); c.globalAlpha = 1; }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 26, q.col); c.globalAlpha = 1; }
+      if (E.usingCam) for (let i = 0; i < E.N; i++) for (const s of ['R', 'L']) { const h = E.hand(i, s); if (h) { c.fillStyle = COLORS[i] + '66'; c.strokeStyle = COLORS[i]; c.lineWidth = 4; c.beginPath(); c.arc(h.x, h.y, 24, 0, 7); c.fill(); c.stroke(); } }
+      else if (pointer.has) { c.strokeStyle = COLORS[0]; c.lineWidth = 4; c.beginPath(); c.arc(pointer.x, pointer.y, 24, 0, 7); c.stroke(); }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) { hud(E, c, E.N, '', i => score[i], i => combo[i] > 2 ? 'x' + combo[i] : ''); E.panel(W / 2 - 60, 12, 120, 48); c.textAlign = 'center'; c.font = '800 30px system-ui'; c.fillStyle = timeLeft < 10 ? '#ff6b6b' : '#fff'; c.fillText(Math.ceil(timeLeft), W / 2, 46); }
+    if (E.state === 'over') E.ranking(rankRows(score, s => s + ' pts'), '¡TIEMPO!');
+  },
+  onKey() {},
+});
+window.__topos = () => ({moles, score, HOLES});
+</script>
+</body>
+</html>

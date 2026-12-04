@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Serpiente</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {IMG, loadSprites, FRUIT_SPRITES} from './sprites.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {lat, KBM, makeKeys, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+loadSprites(FRUIT_SPRITES);
+
+const CELL = 28, COLS = 34, ROWS = 17, X0 = 4, BY = 64;
+const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];                 // 0 arriba · 1 derecha · 2 abajo · 3 izquierda
+const FR = ['fruit_apple', 'fruit_orange', 'fruit_melon', 'fruit_lemon'];
+let snakes = [], foods = [], acc = 0, bgCache = null, kk = null, tap = 0, pops = [], elapsed = 0, endT = 0, fruitK = 0;
+
+const cx = x => X0 + x * CELL + CELL / 2, cy = y => BY + y * CELL + CELL / 2;
+function lastDir(s) { return s.queue.length ? s.queue[s.queue.length - 1] : s.dir; }
+function addDir(s, d) { s.queue.push(d); if (s.queue.length > 2) s.queue.shift(); }
+function turn(s, rel) { addDir(s, (lastDir(s) + rel + 4) % 4); }
+function setDir(s, d) { const l = lastDir(s); if (d === l || d === (l + 2) % 4) return; addDir(s, d); }
+function freeCell() {
+  for (let k = 0; k < 200; k++) {
+    const x = Math.floor(Math.random() * COLS), y = Math.floor(Math.random() * ROWS);
+    if (!snakes.some(s => s.alive && s.body.some(p => p.x === x && p.y === y)) && !foods.some(f => f.x === x && f.y === y)) return {x, y};
+  }
+  return {x: 0, y: 0};
+}
+function addFood(gold) { const c = freeCell(); foods.push({x: c.x, y: c.y, gold, t: 0, k: FR[fruitK++ % 4]}); }
+
+function die(E, s) {
+  if (!s.alive) return; s.alive = false; s.deadT = 0; sfx.hurt();
+  const h = s.body[0]; fx.boom(cx(h.x), cy(h.y), 90, E.q); fx.shake && fx.shake(0.15);
+}
+function tick(E) {
+  const alive = snakes.filter(s => s.alive);
+  for (const s of alive) {
+    if (s.queue.length) s.dir = s.queue.shift();
+    s.nx = (s.body[0].x + DX[s.dir] + COLS) % COLS; s.ny = (s.body[0].y + DY[s.dir] + ROWS) % ROWS;
+  }
+  const occ = new Set();
+  for (const s of alive) s.body.forEach((p, k) => { if (k === s.body.length - 1 && s.grow === 0) return; occ.add(p.x + ',' + p.y); });
+  const doomed = alive.filter(s => occ.has(s.nx + ',' + s.ny) || alive.some(o => o !== s && o.nx === s.nx && o.ny === s.ny));
+  doomed.forEach(s => die(E, s));
+  for (const s of alive) {
+    if (!s.alive) continue;
+    s.body.unshift({x: s.nx, y: s.ny}); if (s.grow > 0) s.grow--; else s.body.pop();
+    const f = foods.findIndex(f => f.x === s.nx && f.y === s.ny);
+    if (f >= 0) {
+      const fo = foods[f]; foods.splice(f, 1); const pts = fo.gold ? 30 : 10; s.score += pts; s.grow += fo.gold ? 3 : 1; sfx.coin();
+      fx.ring(cx(s.nx), cy(s.ny), 50, fo.gold ? '#ffd43b' : COLORS[s.i]); fx.sparks(cx(s.nx), cy(s.ny), 8, '#fff', 200);
+      pops.push({x: cx(s.nx), y: cy(s.ny) - 14, t: 0.8, txt: '+' + pts, col: fo.gold ? '#ffd43b' : COLORS[s.i]});
+      addFood(false);
+    }
+  }
+}
+
+const E = createEngine({
+  title: 'Serpiente',
+  desc: '<b>Inclínate a la izquierda o a la derecha</b> para girar la serpiente (una inclinación = un giro). Come fruta para crecer; las <b>doradas</b> dan mucho más.<br>No te choques con tu cuerpo ni con los demás — los bordes del tablero te llevan al lado opuesto. Gana quien más puntos junta o quien sobrevive.<br>Sin cámara: <b>flechas</b> (J1) · <b>W A S D</b> (J2), o <b>toca</b> la mitad izquierda/derecha de la pantalla para girar.',
+  music: 'dusk', maxPlayers: 4, kbMax: 2, touchOk: true, kbLabel: 'Teclado / táctil (J1: flechas · J2: WASD)',
+  hint: 'Después: inclínate a los lados para girar',
+  start(E) {
+    pops = []; foods = []; fx.clear(); acc = 0; elapsed = 0; endT = 0; tap = 0;
+    snakes = Array.from({length: E.N}, (_, i) => {
+      const y = Math.round((i + 0.5) * ROWS / E.N - 0.5), body = [{x: 8, y}, {x: 7, y}, {x: 6, y}];
+      return {i, body, dir: 1, queue: [], alive: true, score: 0, grow: 0, lz: 0, deadT: 0, nx: 0, ny: 0};
+    });
+    for (let k = 0; k < E.N + 1; k++) addFood(false);
+    if (!kk) { kk = makeKeys(); E.canvas.addEventListener('pointerdown', e => { const r = E.canvas.getBoundingClientRect(); tap = (e.clientX - r.left) < r.width / 2 ? -1 : 1; }); }
+  },
+  update(E, dt) {
+    fx.update(dt); elapsed += dt;
+    pops.forEach(q => { q.t -= dt; q.y -= 36 * dt; }); pops = pops.filter(q => q.t > 0);
+    foods.forEach(f => f.t += dt);
+    for (let k = foods.length - 1; k >= 0; k--) if (foods[k].gold && foods[k].t > 9) foods.splice(k, 1);
+    if (!foods.some(f => f.gold) && Math.random() < dt * 0.06 && snakes.some(s => s.alive)) addFood(true);
+    for (const s of snakes) {
+      if (!s.alive) { s.deadT += dt; continue; }
+      if (E.usingCam) {
+        const l = lat(E, s.i);
+        if (s.lz === 0 && l > 0.5) { turn(s, 1); s.lz = 1; } else if (s.lz === 0 && l < -0.5) { turn(s, -1); s.lz = -1; } else if (Math.abs(l) < 0.2) s.lz = 0;
+      } else {
+        const k = KBM[s.i]; for (const [code, d] of [[k.u, 0], [k.r, 1], [k.d, 2], [k.l, 3]]) if (kk.took(code)) setDir(s, d);
+        if (s.i === 0 && tap) { turn(s, tap); tap = 0; }
+      }
+    }
+    const maxLen = Math.max(0, ...snakes.filter(s => s.alive).map(s => s.body.length)), step = clamp(0.16 - maxLen * 0.0022 - elapsed * 0.0004, 0.075, 0.16);
+    acc += dt; while (acc >= step) { acc -= step; tick(E); }
+    const aliveN = snakes.filter(s => s.alive).length;
+    if (E.N === 1 ? aliveN === 0 : aliveN <= 1) {
+      endT += dt;
+      if (endT > 1.1) { if (E.N > 1) snakes.forEach(s => { if (s.alive) s.score += 50; }); E.over(); sfx.clear(); }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      b.fillStyle = '#0d1b14'; b.fillRect(0, 0, W, H);
+      for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) { b.fillStyle = (x + y) % 2 ? '#14281d' : '#173023'; b.fillRect(X0 + x * CELL, BY + y * CELL, CELL, CELL); }
+      b.strokeStyle = '#4ade80'; b.lineWidth = 3; b.shadowColor = '#4ade80'; b.shadowBlur = 14; b.strokeRect(X0 - 1, BY - 1, COLS * CELL + 2, ROWS * CELL + 2);
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.1);
+    if (playing(E)) {
+      for (const f of foods) {
+        const s = 34 + Math.sin(f.t * 6) * 3, im = IMG[f.k], x = cx(f.x), y = cy(f.y);
+        if (f.gold) { const gl = c.createRadialGradient(x, y, 3, x, y, 34); gl.addColorStop(0, '#ffe066cc'); gl.addColorStop(1, '#ffe06600'); c.fillStyle = gl; c.fillRect(x - 34, y - 34, 68, 68); }
+        if (im) { if (f.gold) c.filter = 'sepia(1) saturate(4) hue-rotate(5deg) brightness(1.2)'; c.drawImage(im, x - s / 2, y - s / 2, s, s); c.filter = 'none'; }
+        else { c.fillStyle = f.gold ? '#ffd43b' : '#ff6b6b'; c.beginPath(); c.arc(x, y, s / 3, 0, 7); c.fill(); }
+      }
+      for (const s of snakes) {
+        if (!s.alive && s.deadT > 1) continue;
+        const col = COLORS[s.i % 4], fade = s.alive ? 1 : Math.max(0, 1 - s.deadT);
+        c.globalAlpha = fade;
+        for (let k = s.body.length - 1; k >= 0; k--) {
+          const p = s.body[k], x = X0 + p.x * CELL, y = BY + p.y * CELL, t = 1 - k / Math.max(8, s.body.length) * 0.5;
+          c.fillStyle = col; c.beginPath(); c.roundRect(x + 2, y + 2, CELL - 4, CELL - 4, k === 0 ? 10 : 8); c.fill();
+          c.fillStyle = `rgba(0,0,0,${0.5 - t * 0.5 + 0.1})`; c.fill();
+          c.fillStyle = '#ffffff40'; c.beginPath(); c.roundRect(x + 5, y + 4, CELL - 10, 6, 3); c.fill();
+        }
+        const h = s.body[0], hx = cx(h.x), hy = cy(h.y), d = s.dir, ex = DX[d], ey = DY[d], px = -ey, py = ex;
+        for (const sd of [-1, 1]) {
+          const ox = hx + ex * 5 + px * sd * 6, oy = hy + ey * 5 + py * sd * 6;
+          c.fillStyle = '#fff'; c.beginPath(); c.arc(ox, oy, 4.5, 0, 7); c.fill(); c.fillStyle = s.alive ? '#111' : '#900'; c.beginPath(); c.arc(ox + ex * 1.5, oy + ey * 1.5, 2.2, 0, 7); c.fill();
+        }
+        if (s.alive && Math.floor(elapsed * 3 + s.i) % 3 === 0) { c.strokeStyle = '#ff4d6d'; c.lineWidth = 2; c.beginPath(); c.moveTo(hx + ex * 12, hy + ey * 12); c.lineTo(hx + ex * 19, hy + ey * 19); c.stroke(); }
+        c.globalAlpha = 1;
+        if (E.N > 1 && s.alive) { c.font = '700 11px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(NAMES[s.i], hx, hy - 20); }
+      }
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 22, q.col); c.globalAlpha = 1; }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) hud(E, c, E.N, '', i => snakes[i].score, i => snakes[i].alive ? snakes[i].body.length + ' ◆' : '✖');
+    if (E.state === 'over') E.ranking(rankRows(snakes.map(s => s.score), (s, i) => s + ' pts · largo ' + (snakes[i].body.length || '—')), '¡FIN DEL JUEGO!');
+  },
+  onKey() {},
+});
+window.__snake = () => ({snakes, foods});
+</script>
+</body>
+</html>

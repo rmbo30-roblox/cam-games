@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Esquí slalom</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {lat, KBM, makeKeys, makePointer, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+
+const ROUND = 70, SY = 420;
+let skiers = [], gates = [], trees = [], rocks = [], elapsed = 0, timeLeft = ROUND, worldD = 0, nextGateD = 0, nextTreeD = 0, nextRockD = 0, lastCx = 480, pops = [], bgCache = null, snowPat = null, kk = null, pointer = null, treeImg = null, rockImg = null, gateN = 0, tapJump = false;
+
+function mkTree() {
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 96; const g = cv.getContext('2d');
+  g.fillStyle = '#0003'; g.beginPath(); g.ellipse(32, 88, 24, 7, 0, 0, 7); g.fill();
+  g.fillStyle = '#6b4423'; g.fillRect(28, 70, 8, 18);
+  for (let k = 0; k < 3; k++) {
+    const y = 6 + k * 21, w = 22 + k * 8;
+    g.fillStyle = k % 2 ? '#2f9e44' : '#2b8a3e'; g.beginPath(); g.moveTo(32, y); g.lineTo(32 + w, y + 36); g.lineTo(32 - w, y + 36); g.closePath(); g.fill();
+    g.fillStyle = '#ffffffdd'; g.beginPath(); g.moveTo(32, y); g.lineTo(32 + w * 0.5, y + 18); g.lineTo(32 + w * 0.2, y + 14); g.lineTo(32, y + 20); g.lineTo(32 - w * 0.25, y + 13); g.lineTo(32 - w * 0.5, y + 18); g.closePath(); g.fill();
+  }
+  return cv;
+}
+function mkRock() {
+  const cv = document.createElement('canvas'); cv.width = 56; cv.height = 40; const g = cv.getContext('2d');
+  g.fillStyle = '#0003'; g.beginPath(); g.ellipse(28, 33, 24, 6, 0, 0, 7); g.fill();
+  const gr = g.createLinearGradient(0, 8, 0, 34); gr.addColorStop(0, '#b8c0cc'); gr.addColorStop(1, '#6b7280'); g.fillStyle = gr;
+  g.beginPath(); g.moveTo(5, 32); g.lineTo(12, 14); g.lineTo(26, 6); g.lineTo(42, 12); g.lineTo(52, 30); g.closePath(); g.fill(); g.strokeStyle = '#374151'; g.lineWidth = 2; g.stroke();
+  g.fillStyle = '#ffffff90'; g.beginPath(); g.moveTo(14, 15); g.lineTo(26, 8); g.lineTo(34, 11); g.lineTo(22, 17); g.closePath(); g.fill();
+  return cv;
+}
+function spawnGate(n) {
+  const gap = Math.max(150, 250 - n * 7); lastCx = clamp(lastCx + (Math.random() - 0.5) * 420, 210 + gap / 2 - 80, 750 - gap / 2 + 80);
+  gates.push({y: -50, cx: lastCx, gap, n: gateN++, passed: []});
+}
+function spawnTree() {
+  const g = gates[gates.length - 1]; let x = 30 + Math.random() * 900;
+  for (let k = 0; k < 6 && g && Math.abs(x - g.cx) < g.gap / 2 + 38 && g.y < 220; k++) x = 30 + Math.random() * 900;
+  trees.push({x, y: -90, s: 0.85 + Math.random() * 0.35});
+  trees.push({x: Math.random() < 0.5 ? 20 + Math.random() * 90 : 850 + Math.random() * 90, y: -90 - Math.random() * 40, s: 0.9 + Math.random() * 0.3});       // bosque en los bordes
+}
+
+const E = createEngine({
+  title: 'Esquí slalom',
+  desc: '¡Baja la montaña! <b>Inclínate o da pasos</b> a los lados para esquiar y pasa por el <b>medio de cada puerta</b> (+100 y combos). <b>Agáchate</b> para ir en posición de huevo: puntúas más pero giras más despacio. <b>Salta</b> para pasar por encima de las rocas.<br>Los árboles te frenan y rompen tu combo. Dura 70 segundos.<br>Sin cámara: <b>← →</b> · <b>↓</b> agacharse · <b>Espacio</b> saltar (J2: A D S F), o <b>ratón / dedo</b> (arrastra para esquiar, toca para saltar).',
+  music: 'runner', maxPlayers: 4, kbMax: 2, touchOk: true, kbLabel: 'Teclado / ratón (J1: ← → ↓ Espacio · J2: A D S F)',
+  hint: 'Después: inclínate para esquiar, agáchate para ir más rápido',
+  start(E) {
+    skiers = Array.from({length: E.N}, (_, i) => ({i, x: 480 + (i - (E.N - 1) / 2) * 120, vx: 0, air: 0, stun: 0, score: 0, gates: 0, combo: 0, best: 0, tuck: false, trail: [], tt: 0, spin: 0}));
+    gates = []; trees = []; rocks = []; pops = []; fx.clear(); elapsed = 0; timeLeft = ROUND; worldD = 0; nextGateD = 120; nextTreeD = 60; nextRockD = 300; lastCx = 480; gateN = 0;
+    if (!treeImg) { treeImg = mkTree(); rockImg = mkRock(); } if (!kk) { kk = makeKeys(); E.canvas.addEventListener('pointerdown', () => { if (E.state === 'play') tapJump = true; }); } if (!pointer) pointer = makePointer(E);
+    for (let y = 120; y < 460; y += 110) trees.push({x: Math.random() < 0.5 ? 60 + Math.random() * 200 : 700 + Math.random() * 200, y, s: 1});
+  },
+  update(E, dt) {
+    fx.update(dt); elapsed += dt; timeLeft -= dt; if (timeLeft <= 0) { E.over(); sfx.clear(); return; }
+    pops.forEach(q => { q.t -= dt; q.y -= 40 * dt; }); pops = pops.filter(q => q.t > 0);
+    const v = 290 + Math.min(200, elapsed * 3.2), dy = v * dt; worldD += dy;
+    if (worldD >= nextGateD) { spawnGate(gateN); nextGateD += 270; }
+    if (worldD >= nextTreeD) { spawnTree(); nextTreeD += 65 + Math.random() * 45; }
+    if (worldD >= nextRockD) { rocks.push({x: 60 + Math.random() * 840, y: -40}); nextRockD += 330 + Math.random() * 260; }
+    for (const g of gates) { const py = g.y; g.y += dy; if (py < SY && g.y >= SY) for (const s of skiers) {
+      if (Math.abs(s.x - g.cx) < g.gap / 2) { s.combo++; s.best = Math.max(s.best, s.combo); s.gates++; const pts = Math.round((100 + Math.min(10, s.combo - 1) * 10) * (s.tuck ? 1.5 : 1)); s.score += pts; sfx.coin(); fx.ring(s.x, SY, 56, COLORS[s.i]); pops.push({x: s.x, y: SY - 50, t: 0.9, txt: '+' + pts + (s.combo > 2 ? ' x' + s.combo : ''), col: COLORS[s.i]}); }
+      else { s.combo = 0; sfx.bump(); pops.push({x: s.x, y: SY - 50, t: 0.9, txt: 'FALLO', col: '#ff6b6b'}); }
+    } }
+    trees.forEach(t => t.y += dy); rocks.forEach(r => r.y += dy);
+    gates = gates.filter(g => g.y < 620); trees = trees.filter(t => t.y < 640); rocks = rocks.filter(r => r.y < 600);
+    for (const s of skiers) {
+      s.air = Math.max(0, s.air - dt); s.stun = Math.max(0, s.stun - dt); s.spin = s.stun > 0 ? s.spin + dt * 14 : 0;
+      let tx = null, jump = false; s.tuck = false;
+      if (E.usingCam) { const t = E.T[s.i]; if (t && t.present) { tx = 480 + lat(E, s.i) * 450; s.tuck = !!t.duck; if (t.edge) { t.edge = false; jump = true; } } }
+      else {
+        const k = KBM[s.i], ax = kk.axis(s.i, 'l', 'r');
+        if (s.i === 0 && pointer.has && !ax) { tx = pointer.x; } else if (ax) tx = clamp(s.x + ax * 560, 40, 920);
+        s.tuck = !!kk[k.d]; if (kk.took(k.a) || kk.took(k.u) || (s.i === 0 && tapJump)) jump = true; if (s.i === 0) tapJump = false;
+      }
+      if (jump && s.air <= 0 && s.stun <= 0) { s.air = 0.7; sfx.jump(); fx.sparks(s.x, SY, 5, '#fff', 160); }
+      if (s.stun <= 0 && tx !== null) { const k = s.tuck ? 6 : 11; tx = clamp(tx, 40, 920); s.vx = (tx - s.x) * k; s.x = clamp(s.x + clamp(s.vx, -620, 620) * dt, 30, 930); }
+      else s.vx *= 0.9;
+      s.tt -= dt; if (s.tt <= 0 && s.air <= 0) { s.tt = 0.035; s.trail.push({x: s.x, y: SY}); }
+      s.trail.forEach(p => p.y += dy); s.trail = s.trail.filter(p => p.y < 560);
+      if (s.stun <= 0) {
+        s.score += dy * (s.tuck ? 0.06 : 0.04);
+        for (const t of trees) if (s.air <= 0 && Math.hypot(t.x - s.x, t.y + 34 * t.s - SY) < 21) { hit(E, s, 'ÁRBOL', t.x, t.y + 34); break; }
+        if (s.stun <= 0 && s.air <= 0) for (const r of rocks) if (Math.hypot(r.x - s.x, r.y + 18 - SY) < 28) { hit(E, s, 'ROCA', r.x, r.y + 18); break; }
+      }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      const g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#dff1ff'); g.addColorStop(1, '#f6fbff'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      for (let k = 0; k < 420; k++) { b.fillStyle = `rgba(120,160,210,${0.12 + (k % 5) * 0.04})`; b.fillRect((k * 197) % W, (k * 89) % H, 14 + (k % 4) * 6, 2); }
+      snowPat = b;
+    }
+    const off = (worldD * 1) % H;
+    c.drawImage(bgCache, 0, off); c.drawImage(bgCache, 0, off - H);
+    if (E.usingCam) E.drawFeed(c, 0.1);
+    if (playing(E)) {
+      /* huellas */
+      for (const s of skiers) { if (s.trail.length < 2) continue; c.strokeStyle = '#7da6d4'; c.lineWidth = 2; c.lineCap = 'round'; for (const o of [-5, 5]) { c.beginPath(); s.trail.forEach((p, k) => { const x = p.x + o; k ? c.lineTo(x, p.y) : c.moveTo(x, p.y); }); c.globalAlpha = 0.5; c.stroke(); } c.globalAlpha = 1; }
+      /* puertas */
+      for (const g of gates) {
+        const col = g.n % 2 ? '#339af0' : '#fa5252', col2 = g.n % 2 ? '#74c0fc' : '#ff8787';
+        c.strokeStyle = col2 + '66'; c.lineWidth = 2; c.setLineDash([8, 10]); c.beginPath(); c.moveTo(g.cx - g.gap / 2, g.y); c.lineTo(g.cx + g.gap / 2, g.y); c.stroke(); c.setLineDash([]);
+        for (const sd of [-1, 1]) { const x = g.cx + sd * g.gap / 2; c.fillStyle = '#0002'; c.beginPath(); c.ellipse(x + 4, g.y + 4, 8, 3, 0, 0, 7); c.fill(); c.fillStyle = '#4b5563'; c.fillRect(x - 2, g.y - 52, 4, 54); c.fillStyle = col; c.beginPath(); c.moveTo(x, g.y - 52); c.lineTo(x + sd * 26 + (sd < 0 ? 0 : 0), g.y - 44); c.lineTo(x, g.y - 34); c.closePath(); c.fill(); c.fillStyle = '#fff6'; c.fillRect(x - 2, g.y - 52, 2, 8); }
+      }
+      /* árboles, rocas y esquiadores ordenados por y */
+      const items = [...trees.map(t => ({y: t.y + 90 * t.s, f: () => c.drawImage(treeImg, t.x - 32 * t.s, t.y, 64 * t.s, 96 * t.s)})), ...rocks.map(r => ({y: r.y + 30, f: () => c.drawImage(rockImg, r.x - 28, r.y)}))];
+      for (const s of skiers) items.push({y: SY + 10, f: () => drawSkier(c, s)});
+      items.sort((a, b) => a.y - b.y).forEach(o => o.f());
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 24, q.col); c.globalAlpha = 1; }
+      /* viñeta de nieve en los bordes */
+      const vg = c.createLinearGradient(0, 0, 0, 120); vg.addColorStop(0, '#f6fbffee'); vg.addColorStop(1, '#f6fbff00'); c.fillStyle = vg; c.fillRect(0, 0, W, 120);
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) {
+      hud(E, c, E.N, '', i => skiers[i].score | 0, i => skiers[i].combo > 1 ? 'x' + skiers[i].combo : '');
+      E.panel(W / 2 - 60, 12, 120, 48); c.textAlign = 'center'; c.font = '800 30px system-ui'; c.fillStyle = timeLeft < 10 ? '#ff6b6b' : '#fff'; c.fillText(Math.ceil(timeLeft), W / 2, 46);
+    }
+    if (E.state === 'over') E.ranking(rankRows(skiers.map(s => s.score | 0), (s, i) => s + ' pts · ' + skiers[i].gates + ' puertas'), '¡META!');
+  },
+  onKey() {},
+});
+function hit(E, s, what, x, y) { s.stun = 0.9; s.combo = 0; sfx.bump(); fx.sparks(s.x, SY, 14, '#fff', 260); fx.ring(s.x, SY, 50, '#fff'); fx.shake && fx.shake(0.12); pops.push({x: s.x, y: SY - 56, t: 0.9, txt: '¡' + what + '!', col: '#ff6b6b'}); }
+function drawSkier(c, s) {
+  const col = COLORS[s.i % 4], air = s.air > 0 ? Math.sin(Math.min(1, (0.7 - s.air) / 0.7) * Math.PI) : 0, lift = air * 42, lean = clamp(s.vx / 700, -0.5, 0.5);
+  c.fillStyle = `rgba(0,0,0,${0.22 - air * 0.1})`; c.beginPath(); c.ellipse(s.x + 4, SY + 10, 16 - air * 3, 6, 0, 0, 7); c.fill();
+  c.save(); c.translate(s.x, SY - lift); c.rotate(s.stun > 0 ? s.spin : lean * 0.5); const k = s.tuck ? 0.72 : 1; c.scale(1 + air * 0.15, 1 + air * 0.15);
+  c.fillStyle = '#222'; for (const sd of [-1, 1]) { c.beginPath(); c.roundRect(sd * 7 - 3, -22 * k + 6, 6, 44, 3); c.fill(); }
+  c.fillStyle = '#fa5252'; for (const sd of [-1, 1]) c.fillRect(sd * 7 - 3, -22 * k + 6, 6, 5);
+  c.fillStyle = col; c.beginPath(); c.ellipse(0, 2, 13, 17 * k + 3, 0, 0, 7); c.fill(); c.strokeStyle = '#0006'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = '#ffffff55'; c.beginPath(); c.ellipse(-3, -2, 5, 8 * k, 0, 0, 7); c.fill();
+  c.strokeStyle = '#444'; c.lineWidth = 2; for (const sd of [-1, 1]) { c.beginPath(); c.moveTo(sd * 12, -2); c.lineTo(sd * (s.tuck ? 8 : 20), s.tuck ? 18 : 22); c.stroke(); }
+  c.fillStyle = '#ffd8a8'; c.beginPath(); c.arc(0, -13 * k - 4, 8, 0, 7); c.fill(); c.fillStyle = col; c.beginPath(); c.arc(0, -13 * k - 6, 8.5, Math.PI, 0); c.fill();
+  c.fillStyle = '#222'; c.fillRect(-7, -13 * k - 7, 14, 4);
+  c.restore();
+  if (skiers.length > 1) { c.font = '700 11px system-ui'; c.textAlign = 'center'; c.fillStyle = '#1f2937'; c.fillText(NAMES[s.i], s.x, SY - lift - 40); }
+}
+window.__esqui = () => ({skiers, gates, trees, rocks});
+</script>
+</body>
+</html>
