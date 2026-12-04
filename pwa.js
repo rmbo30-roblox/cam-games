@@ -63,6 +63,7 @@ html.touch #btnPause{left:10px;bottom:10px;padding:8px 14px;font-size:13px}
   });
 
   if (window.Capacitor) { const sc = document.createElement('script'); sc.src = 'ads.js?v=14'; head.appendChild(sc); }
+  else { const sc = document.createElement('script'); sc.src = 'stats.js?v=1'; head.appendChild(sc); } // contador de visitas (solo web)
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:' && !window.Capacitor)
     addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

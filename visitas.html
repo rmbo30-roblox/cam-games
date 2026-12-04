@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<title>Visitas</title>
+<style>
+body{font:16px/1.6 system-ui,sans-serif;max-width:560px;margin:0 auto;padding:32px 20px;background:#0a0d18;color:#e6edf3}
+h1{color:#fff;font-size:24px;margin:0 0 4px}
+p{color:#94a3b8;margin:6px 0 18px}
+.card{background:#111827;border:1px solid #1f2a44;border-radius:14px;padding:18px 20px;margin:16px 0}
+a.btn,button{display:inline-block;background:#2563eb;color:#fff;border:0;border-radius:10px;padding:11px 18px;font:600 15px system-ui;cursor:pointer;text-decoration:none}
+button.alt{background:#334155}
+.ok{color:#4ade80}.off{color:#fbbf24}
+small{color:#64748b}
+</style>
+</head>
+<body>
+<h1>📊 Visitas</h1>
+<p>Página privada (sin enlaces desde el sitio). Los datos están en tu panel de GoatCounter, que pide tu usuario y clave.</p>
+
+<div class="card">
+  <p style="margin-top:0">Quién entra, a qué juegos, de qué país y desde qué sitio:</p>
+  <a class="btn" id="dash" href="#" target="_blank" rel="noopener noreferrer">Abrir panel de visitas ↗</a>
+</div>
+
+<div class="card">
+  <p style="margin-top:0">Este dispositivo: <b id="state">…</b></p>
+  <button id="tog" class="alt">…</button>
+  <p><small>Si lo excluyes, tus propias visitas (pruebas, partidas) no se cuentan. Se guarda solo en este navegador; repítelo en cada dispositivo o navegador que uses. En localhost nunca se cuenta.</small></p>
+</div>
+
+<script src="stats.js?v=1"></script>
+<script>
+const KEY = 'skipgc';
+const st = document.getElementById('state'), tog = document.getElementById('tog');
+const skipped = () => { try { return localStorage.getItem(KEY) === 't'; } catch (e) { return false; } };
+function paint() {
+  const s = skipped();
+  st.innerHTML = s ? '<span class="off">excluido, no se cuenta</span>' : '<span class="ok">se cuenta</span>';
+  tog.textContent = s ? 'Volver a contar este dispositivo' : 'No contar mis visitas aquí';
+}
+tog.onclick = () => { try { skipped() ? localStorage.removeItem(KEY) : localStorage.setItem(KEY, 't'); } catch (e) {} paint(); };
+document.getElementById('dash').href = (window.CAM_STATS && CAM_STATS.dashboard) || 'https://www.goatcounter.com/';
+paint();
+</script>
+</body>
+</html>
