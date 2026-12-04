@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tetris</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+const fx = createFx();
+
+const CW = 10, CH = 20, CELL = 26;
+const SHAPES = {
+  I: [[0, 0, 0, 0], [1, 1, 1, 1], [0, 0, 0, 0], [0, 0, 0, 0]], O: [[1, 1], [1, 1]],
+  T: [[0, 1, 0], [1, 1, 1], [0, 0, 0]], S: [[0, 1, 1], [1, 1, 0], [0, 0, 0]], Z: [[1, 1, 0], [0, 1, 1], [0, 0, 0]],
+  J: [[1, 0, 0], [1, 1, 1], [0, 0, 0]], L: [[0, 0, 1], [1, 1, 1], [0, 0, 0]],
+};
+const COL = {I: '#38d9e8', O: '#ffd43b', T: '#b583ff', S: '#69db7c', Z: '#ff6b6b', J: '#4d8dff', L: '#ffa94d', G: '#7b8794'};
+const KB = [{l: 'ArrowLeft', r: 'ArrowRight', u: 'ArrowUp', d: 'ArrowDown', h: 'Space', q: 'KeyZ'}, {l: 'KeyA', r: 'KeyD', u: 'KeyW', d: 'KeyS', h: 'KeyF', q: 'KeyQ'}];
+const keys = {}, act = [{rot: 0, hard: false}, {rot: 0, hard: false}];
+addEventListener('keydown', e => {
+  if (e.repeat) return; keys[e.code] = true;
+  KB.forEach((k, i) => { if (e.code === k.u) act[i].rot = 1; if (e.code === k.q) act[i].rot = -1; if (e.code === k.h) act[i].hard = true; });
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+const cellCache = {};
+function cellImg(col) {
+  if (cellCache[col]) return cellCache[col];
+  const cv = document.createElement('canvas'); cv.width = cv.height = CELL; const g = cv.getContext('2d');
+  g.fillStyle = col; g.fillRect(0, 0, CELL, CELL);
+  const hl = g.createLinearGradient(0, 0, CELL, CELL); hl.addColorStop(0, '#ffffff66'); hl.addColorStop(0.5, '#ffffff00'); hl.addColorStop(1, '#00000055'); g.fillStyle = hl; g.fillRect(0, 0, CELL, CELL);
+  g.fillStyle = '#ffffff55'; g.fillRect(1, 1, CELL - 2, 3); g.fillRect(1, 1, 3, CELL - 2);
+  g.fillStyle = '#00000050'; g.fillRect(1, CELL - 4, CELL - 2, 3); g.fillRect(CELL - 4, 1, 3, CELL - 2);
+  g.strokeStyle = '#0008'; g.lineWidth = 1; g.strokeRect(0.5, 0.5, CELL - 1, CELL - 1);
+  return cellCache[col] = cv;
+}
+
+let pl = [], bag = [], bgCache = null;
+const rotCW = m => m[0].map((_, x) => m.map(r => r[x]).reverse());
+const rotCCW = m => m[0].map((_, x) => m.map(r => r[m.length - 1 - x]));
+function nextKind() { if (!bag.length) bag = Object.keys(SHAPES).sort(() => Math.random() - 0.5); return bag.pop(); }
+
+function collide(p, m, x, y) {
+  for (let r = 0; r < m.length; r++) for (let c = 0; c < m[r].length; c++) if (m[r][c]) {
+    const bx = x + c, by = y + r;
+    if (bx < 0 || bx >= CW || by >= CH) return true;
+    if (by >= 0 && p.board[by][bx]) return true;
+  }
+  return false;
+}
+function spawn(p) {
+  const k = p.next.shift(); p.next.push(nextKind());
+  const m = SHAPES[k].map(r => r.slice());
+  p.cur = {k, m, x: Math.floor((CW - m[0].length) / 2), y: k === 'I' ? -1 : 0}; p.g = 0; p.lk = 0;
+  if (collide(p, p.cur.m, p.cur.x, p.cur.y)) die(p);
+}
+function die(p) {
+  p.alive = false; p.cur = null; fx.shake(10); sfx.hurt();
+  const g = geo(p.i); fx.boom(g.bx + CW * CELL / 2, g.by + CH * CELL / 2, 190, 0);
+}
+function newPlayer(i) {
+  const p = {i, board: Array.from({length: CH}, () => Array(CW).fill(null)), cur: null, next: [nextKind(), nextKind(), nextKind()], g: 0, lk: 0, score: 0, lines: 0, level: 0, alive: true, pend: 0, clear: null, mvT: 0, das: 0, tcol: 4, rotCd: 0, prevR: false, prevL: false, combo: 0};
+  spawn(p); return p;
+}
+function geo(i) {
+  const n = pl.length;
+  if (n === 1) return {bx: 480 - CW * CELL / 2, by: 10};
+  return {bx: i === 0 ? 130 : 570, by: 10};
+}
+function tryRotate(p, dir) {
+  const m = dir > 0 ? rotCW(p.cur.m) : rotCCW(p.cur.m);
+  for (const dx of [0, -1, 1, -2, 2]) if (!collide(p, m, p.cur.x + dx, p.cur.y)) { p.cur.m = m; p.cur.x += dx; p.lk = Math.max(0, p.lk - 0.15); sfx.note(2); return true; }
+  return false;
+}
+function lockPiece(p) {
+  const c = p.cur;
+  for (let r = 0; r < c.m.length; r++) for (let q = 0; q < c.m[r].length; q++) if (c.m[r][q]) { const by = c.y + r; if (by >= 0) p.board[by][c.x + q] = c.k; }
+  const g = geo(p.i); fx.sparks(g.bx + (c.x + c.m[0].length / 2) * CELL, g.by + (c.y + c.m.length) * CELL, 6, '#fff', 180);
+  const rows = []; for (let r = 0; r < CH; r++) if (p.board[r].every(v => v)) rows.push(r);
+  p.cur = null;
+  if (rows.length) {
+    p.clear = {rows, t: 0.38}; p.combo++;
+    const pts = [0, 100, 300, 500, 800][rows.length] * (p.level + 1) + (p.combo > 1 ? 50 * p.combo : 0); p.score += pts; p.lines += rows.length; p.level = Math.floor(p.lines / 10);
+    for (const r of rows) { fx.ring(g.bx + CW * CELL / 2, g.by + r * CELL + CELL / 2, 200, COL[p.board[r][0]] || '#fff'); fx.sparks(g.bx + CW * CELL / 2, g.by + r * CELL + CELL / 2, 14, '#fff', 420); }
+    if (rows.length === 4) { fx.shake(8); sfx.star(); fx.boom(g.bx + CW * CELL / 2, g.by + rows[0] * CELL, 120, 0); } else sfx.coin();
+    // ataque en versus
+    if (pl.length > 1) {
+      let atk = [0, 0, 1, 2, 4][rows.length]; if (atk) { const cancel = Math.min(atk, p.pend); p.pend -= cancel; atk -= cancel; if (atk) pl[1 - p.i].pend += atk; }
+    }
+  } else {
+    p.combo = 0;
+    if (p.pend > 0) { addGarbage(p, p.pend); p.pend = 0; }
+    if (p.alive) spawn(p);
+  }
+}
+function addGarbage(p, n) {
+  const hole = Math.floor(Math.random() * CW);
+  for (let k = 0; k < n; k++) { p.board.shift(); p.board.push(Array.from({length: CW}, (_, x) => x === hole ? null : 'G')); }
+  fx.shake(6); sfx.hurt();
+}
+function afterClear(p) {
+  const rows = p.clear.rows; p.clear = null;
+  p.board = p.board.filter((_, r) => !rows.includes(r)); while (p.board.length < CH) p.board.unshift(Array(CW).fill(null));
+  if (p.pend > 0) { addGarbage(p, p.pend); p.pend = 0; }
+  spawn(p);
+}
+function ghostY(p) { let y = p.cur.y; while (!collide(p, p.cur.m, p.cur.x, y + 1)) y++; return y; }
+
+const E = createEngine({
+  title: 'Tetris',
+  desc: 'Encaja las piezas y completa líneas. <b>Inclínate</b> a los lados para mover, <b>levanta el brazo derecho</b> (o el izquierdo) para girar, <b>agáchate</b> para bajar más rápido y <b>salta</b> para dejarla caer de golpe.<br>Con 2 jugadores es <b>versus</b>: tus líneas mandan filas de basura al rival.<br>Con teclado: <b>← → ↑ ↓ y Espacio</b> (J1) · <b>A D W S y F</b> (J2).',
+  music: 'runner', maxPlayers: 2, kbMax: 2, kbLabel: 'Teclado (J1: ← → ↑ ↓ Espacio · J2: A D W S F)',
+  hint: 'Después: inclínate para mover la pieza y levanta un brazo para girarla',
+  start(E) { E.ending = 0; bag = []; fx.clear(); pl = Array.from({length: E.N}, (_, i) => newPlayer(i)); act.forEach(a => { a.rot = 0; a.hard = false; }); },
+  update(E, dt) {
+    fx.update(dt);
+    for (const p of pl) {
+      if (!p.alive) continue;
+      if (p.clear) { p.clear.t -= dt; if (p.clear.t <= 0) afterClear(p); continue; }
+      if (!p.cur) continue;
+      let rot = 0, hard = false, soft = false, dir = 0, target = null;
+      p.rotCd -= dt;
+      if (E.usingCam) {
+        const t = E.T[p.i];
+        if (t && t.present && t.cx != null) {
+          const lat = (t.x - t.cx) / Math.max(0.05, t.swFrac * 1.25); target = clamp(Math.round(4.5 + lat * 5.2 - p.cur.m[0].length / 2 + 0.5), 0, CW - p.cur.m[0].length);
+          if (t.armRon && !p.prevR && p.rotCd <= 0) { rot = 1; p.rotCd = 0.35; }
+          else if (t.armLon && !p.prevL && p.rotCd <= 0) { rot = -1; p.rotCd = 0.35; }
+          p.prevR = t.armRon; p.prevL = t.armLon; soft = !!t.duck;
+          if (t.edge) { t.edge = false; hard = true; }
+        }
+      } else {
+        const k = KB[p.i] || KB[0]; dir = (keys[k.r] ? 1 : 0) - (keys[k.l] ? 1 : 0); soft = !!keys[k.d];
+        rot = act[p.i].rot; hard = act[p.i].hard; act[p.i].rot = 0; act[p.i].hard = false;
+      }
+      p.tcol = target;
+      p.mvT -= dt;
+      const step = d => { if (!collide(p, p.cur.m, p.cur.x + d, p.cur.y)) { p.cur.x += d; p.lk = Math.max(0, p.lk - 0.1); } };
+      if (target !== null) { if (p.mvT <= 0 && target !== p.cur.x) { step(Math.sign(target - p.cur.x)); p.mvT = 0.045; } }
+      else if (dir) { if (dir !== p.dirPrev) { step(dir); p.mvT = 0.17; } else if (p.mvT <= 0) { step(dir); p.mvT = 0.055; } }
+      p.dirPrev = dir;
+      if (rot) tryRotate(p, rot);
+      if (hard) {
+        const y = ghostY(p); const g = geo(p.i); fx.sparks(g.bx + (p.cur.x + p.cur.m[0].length / 2) * CELL, g.by + y * CELL, 10, '#fff', 300); p.score += 2 * (y - p.cur.y + 1); p.cur.y = y; lockPiece(p); continue;
+      }
+      // gravedad
+      const base = Math.max(0.07, 0.75 * Math.pow(0.86, p.level)), iv = soft ? Math.min(0.045, base) : base;
+      p.g += dt;
+      while (p.g >= iv) {
+        p.g -= iv;
+        if (!collide(p, p.cur.m, p.cur.x, p.cur.y + 1)) { p.cur.y++; if (soft) p.score += 1; } else break;
+      }
+      if (collide(p, p.cur.m, p.cur.x, p.cur.y + 1)) { p.lk += dt; if (p.lk > 0.45 || (soft && p.lk > 0.12)) { lockPiece(p); } } else p.lk = 0;
+    }
+    const alive = pl.filter(p => p.alive);
+    if (!E.ending && ((pl.length === 1 && !alive.length) || (pl.length > 1 && alive.length <= 1))) { E.ending = 1.2; if (pl.length > 1 && alive[0]) alive[0].score += 1000; }
+    if (E.ending) { E.ending -= dt; if (E.ending <= 0) { E.ending = 0; E.over(); sfx.clear(); } }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0d0a24'); g.addColorStop(1, '#1a0f3a'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      b.strokeStyle = '#ffffff0a'; b.lineWidth = 1; for (let x = 0; x < W; x += 40) { b.beginPath(); b.moveTo(x, 0); b.lineTo(x, H); b.stroke(); } for (let y = 0; y < H; y += 40) { b.beginPath(); b.moveTo(0, y); b.lineTo(W, y); b.stroke(); }
+      for (let k = 0; k < 18; k++) { const x = (k * 137) % W, y = (k * 71) % H; const rg = b.createRadialGradient(x, y, 0, x, y, 120); rg.addColorStop(0, ['#6a3bff22', '#ff3b8a18', '#3bd0ff18'][k % 3]); rg.addColorStop(1, '#0000'); b.fillStyle = rg; b.fillRect(x - 120, y - 120, 240, 240); }
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.1);
+    const playing = E.state === 'play' || E.state === 'pause' || E.state === 'paused' || E.state === 'over';
+    if (playing) for (const p of pl) {
+      const g = geo(p.i), bw = CW * CELL, bh = CH * CELL;
+      c.fillStyle = '#05061acc'; c.fillRect(g.bx - 6, g.by - 6, bw + 12, bh + 12);
+      c.strokeStyle = COLORS[p.i]; c.lineWidth = 3; c.strokeRect(g.bx - 6, g.by - 6, bw + 12, bh + 12);
+      c.strokeStyle = '#ffffff0d'; c.lineWidth = 1; for (let x = 1; x < CW; x++) { c.beginPath(); c.moveTo(g.bx + x * CELL, g.by); c.lineTo(g.bx + x * CELL, g.by + bh); c.stroke(); } for (let y = 1; y < CH; y++) { c.beginPath(); c.moveTo(g.bx, g.by + y * CELL); c.lineTo(g.bx + bw, g.by + y * CELL); c.stroke(); }
+      const flashing = p.clear ? p.clear.rows : [];
+      for (let r = 0; r < CH; r++) for (let q = 0; q < CW; q++) {
+        const k = p.board[r][q]; if (!k) continue;
+        if (flashing.includes(r)) { c.fillStyle = Math.floor(p.clear.t * 20) % 2 ? '#fff' : COL[k]; c.fillRect(g.bx + q * CELL, g.by + r * CELL, CELL, CELL); }
+        else c.drawImage(cellImg(COL[k]), g.bx + q * CELL, g.by + r * CELL);
+      }
+      if (p.cur && p.alive) {
+        const gy = ghostY(p);
+        for (let r = 0; r < p.cur.m.length; r++) for (let q = 0; q < p.cur.m[r].length; q++) if (p.cur.m[r][q]) {
+          c.strokeStyle = COL[p.cur.k] + 'aa'; c.lineWidth = 2; c.strokeRect(g.bx + (p.cur.x + q) * CELL + 2, g.by + (gy + r) * CELL + 2, CELL - 4, CELL - 4);
+          if (p.cur.y + r >= 0) c.drawImage(cellImg(COL[p.cur.k]), g.bx + (p.cur.x + q) * CELL, g.by + (p.cur.y + r) * CELL);
+        }
+        // marcador de la columna objetivo (control por cuerpo)
+        if (E.usingCam && p.tcol !== null) { c.fillStyle = COLORS[p.i]; const mx = g.bx + (p.tcol + p.cur.m[0].length / 2) * CELL; c.beginPath(); c.moveTo(mx - 9, g.by - 14); c.lineTo(mx + 9, g.by - 14); c.lineTo(mx, g.by - 3); c.fill(); }
+      }
+      if (!p.alive) { c.fillStyle = '#000a'; c.fillRect(g.bx, g.by, bw, bh); E.bigText('FUERA', g.bx + bw / 2, g.by + bh / 2, 40, '#ff6b6b'); }
+      // panel lateral: siguiente + marcadores
+      const ix = pl.length === 1 ? g.bx + bw + 24 : (p.i === 0 ? g.bx - 118 : g.bx + bw + 20), iw = pl.length === 1 ? 170 : 100;
+      E.panel(ix, g.by, iw, 118); c.textAlign = 'center'; c.font = '700 12px system-ui'; c.fillStyle = '#cbd5e1'; c.fillText('SIGUIENTE', ix + iw / 2, g.by + 18);
+      const nk = p.next[0], nm = SHAPES[nk], ns = 18; const ox = ix + iw / 2 - nm[0].length * ns / 2, oy = g.by + 62 - nm.length * ns / 2 + 6;
+      for (let r = 0; r < nm.length; r++) for (let q = 0; q < nm[r].length; q++) if (nm[r][q]) c.drawImage(cellImg(COL[nk]), ox + q * ns, oy + r * ns, ns, ns);
+      E.panel(ix, g.by + 130, iw, 168); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = COLORS[p.i]; c.fillText(NAMES[p.i], ix + 12, g.by + 150);
+      c.fillStyle = '#9aa4b2'; c.fillText('PUNTOS', ix + 12, g.by + 172); c.font = '800 22px system-ui'; c.fillStyle = '#fff'; c.fillText(p.score, ix + 12, g.by + 196);
+      c.font = '700 12px system-ui'; c.fillStyle = '#9aa4b2'; c.fillText('LÍNEAS', ix + 12, g.by + 220); c.font = '800 20px system-ui'; c.fillStyle = '#fff'; c.fillText(p.lines, ix + 12, g.by + 242);
+      c.font = '700 12px system-ui'; c.fillStyle = '#9aa4b2'; c.fillText('NIVEL', ix + 12, g.by + 264); c.font = '800 20px system-ui'; c.fillStyle = '#ffd43b'; c.fillText(p.level + 1, ix + 12, g.by + 286);
+      if (p.combo > 1) { c.textAlign = 'center'; E.bigText('COMBO x' + p.combo, g.bx + bw / 2, g.by + 40, 24, '#ffd43b'); }
+      if (p.pend > 0) { c.fillStyle = '#ff6b6b'; c.fillRect(g.bx - 12, g.by + bh - p.pend * CELL, 5, p.pend * CELL); }
+    }
+    if (playing && pl.length > 1) E.bigText('VS', 480, 270, 42, '#ffffff66');
+    fx.draw(c, E.q); fx.end(c);
+    if (E.state === 'over') E.ranking(pl.map((p, i) => ({i, s: p.score, a: p.alive})).sort((a, b) => (b.a - a.a) || (b.s - a.s)).map(r => ({i: r.i, text: r.s + ' pts · ' + pl[r.i].lines + ' líneas' + (pl.length > 1 && r.a ? ' · ¡GANA!' : '')})), pl.length > 1 ? '¡FIN DEL DUELO!' : '¡FIN DE LA PARTIDA!');
+  },
+  onKey() {},
+});
+window.__tetrisPl = () => pl;
+window.__tetris = () => ({pl: pl.map(p => ({score: p.score, lines: p.lines, alive: p.alive, k: p.cur && p.cur.k, x: p.cur && p.cur.x, y: p.cur && p.cur.y, pend: p.pend}))});
+</script>
+</body>
+</html>

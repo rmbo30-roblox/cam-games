@@ -14,7 +14,7 @@ import {IMG, loadSprites} from './sprites.js?v=14';
 import {createFx} from './fx.js?v=14';
 const fx = createFx();
 
-loadSprites(['plane_red', 'plane_blue', 'plane_yellow', 'plane_green', 'enemy_air_s', 'enemy_air_m', 'enemy_air_boss', 'pow_P', 'pow_B', 'pow_H']);
+loadSprites(['plane_red', 'plane_blue', 'plane_yellow', 'plane_green', 'enemy_air_s', 'enemy_air_d', 'enemy_air_m', 'enemy_air_boss', 'pow_P', 'pow_B', 'pow_H']);
 const PLANE = ['plane_red', 'plane_blue', 'plane_yellow', 'plane_green'];
 const SH = {};
 function shadowOf(name) {                                  // silueta negra del sprite, calculada una sola vez
@@ -48,7 +48,23 @@ const keys = {}, kbBomb = [false, false];
 addEventListener('keydown', e => { if (!e.repeat) { keys[e.code] = true; KB.forEach((k, i) => { if (e.code === k.b) kbBomb[i] = true; }); } });
 addEventListener('keyup', e => { keys[e.code] = false; });
 
-const BOSS_AT = 70;
+const BOSS_AT = /[?&]boss/.test(location.search) ? 8 : 70;
+function showBanner(txt, sub, col, dur) { banner = {txt, sub, col, t: dur, dur}; }
+const ang = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+function addE(o) { const e = Object.assign({k: 's', hp: 1, hp0: 1, r: 20, sc: 100, age: 0, rot: Math.PI, vx: 0, vy: 0, ph: 0, amp: 80}, o); e.x0 = e.x0 !== undefined ? e.x0 : e.x; e.y0 = e.y0 !== undefined ? e.y0 : e.y; e.hp0 = e.hp; if (e.x === undefined) e.x = e.x0; if (e.y === undefined) e.y = e.y0; en.push(e); return e; }
+function spawnWave(name, W) {
+  const rx = m => m + Math.random() * (W - 2 * m), shoots = t > 30, shT = () => shoots && Math.random() < 0.45 ? 1.2 + Math.random() * 2.5 : undefined;
+  if (name === 'line') { const x = rx(190); for (let k = 0; k < 4; k++) addE({x0: x + (k - 1.5) * 75, y0: -30, mv: 'line', vy: 170, sh: shT()}); }
+  else if (name === 'sine') { const x = rx(260); for (let k = 0; k < 6; k++) addE({x0: x, y0: -30, mv: 'sine', vy: 150, amp: 150, age: -k * 0.38, sh: shT()}); }
+  else if (name === 'v') { const x = rx(190), o = [[0, 0], [-62, -42], [62, -42], [-124, -84], [124, -84]]; o.forEach(([dx, dy]) => addE({x0: x + dx, y0: -30 + dy, mv: 'line', vy: 150, sh: shT()})); }
+  else if (name === 'side') { const d = Math.random() < 0.5 ? 1 : -1; for (let k = 0; k < 5; k++) addE({x0: d > 0 ? -40 : W + 40, y0: 60 + Math.random() * 20, mv: 'arc', dir: d, amp: 90, age: -k * 0.32, sh: shT()}); }
+  else if (name === 'strafe') { const d = Math.random() < 0.5 ? 1 : -1; for (let k = 0; k < 4; k++) addE({x0: d > 0 ? -40 : W + 40, y0: 150, mv: 'arc', dir: d, amp: 14, age: -k * 0.45, sh: 0.6 + k * 0.3}); }
+  else if (name === 'loop') { const x = rx(220); for (let k = 0; k < 3; k++) addE({x0: x, y0: -30, mv: 'loop', age: -k * 0.55}); }
+  else if (name === 'dive') { for (let k = 0, n = t > 45 ? 2 : 1; k < n; k++) addE({k: 'd', hp: 2, r: 24, sc: 250, mv: 'dive', x0: rx(120), y0: -40, st: 0, age: -k * 0.9}); }
+  else if (name === 'bomber') addE({k: 'm', hp: 8 + Math.floor(t / 18), r: 34, sc: 450, mv: 'hover', x0: rx(260), y0: 140, x: 0, y: -70, ph: Math.random() * 6, sh: 1.5});
+  if (name === 'bomber') { en[en.length - 1].x = en[en.length - 1].x0; }
+}
+let combo = 0, comboT = 0, bossWarn = 0, bossStarted = false, said = [], banner = {t: 0, dur: 1, txt: '', sub: '', col: '#fff'};
 let P = [], bullets = [], eb = [], en = [], items = [], parts = [], pops = [], t = 0, spawnT = 1, scroll = 0, flash = 0, boss = null, won = false, bgCache = null, bombFlash = 0;
 
 const E = createEngine({
@@ -57,8 +73,8 @@ const E = createEngine({
   music: 'runner', maxPlayers: 4, kbMax: 2, kbLabel: 'Teclado (J1: ← → Espacio · J2: A D F)',
   hint: 'Después: inclínate para mover el avión y levanta los brazos para lanzar la bomba',
   start(E) {
-    const n = E.N; fx.clear(); bullets = []; eb = []; en = []; items = []; parts = []; pops = []; t = 0; spawnT = 1.2; flash = 0; boss = null; won = false; bombFlash = 0;
-    P = Array.from({length: n}, (_, i) => ({x: E.W * (i + 1) / (n + 1), y: 450, hp: 3, inv: 0, shot: 0, bombs: 2, score: 0, lvl: 1, alive: true, bombT: 0, arms: 0, tilt: 0}));
+    const n = E.N; fx.clear(); combo = 0; comboT = 0; bossWarn = 0; bossStarted = false; said = []; showBanner('ETAPA 1', 'Valle del río · ¡Despegue!', '#ffd43b', 2.6); bullets = []; eb = []; en = []; items = []; parts = []; pops = []; t = 0; spawnT = 1.2; flash = 0; boss = null; won = false; bombFlash = 0;
+    P = Array.from({length: n}, (_, i) => ({kills: 0, shots: 0, hits: 0, x: E.W * (i + 1) / (n + 1), y: 450, hp: 3, inv: 0, shot: 0, bombs: 2, score: 0, lvl: 1, alive: true, bombT: 0, arms: 0, tilt: 0}));
   },
   update(E, dt) {
     const W = E.W, H = E.H; fx.update(dt); t += dt; scroll = (scroll + 90 * dt) % 1080; flash = Math.max(0, flash - dt * 2.5); bombFlash = Math.max(0, bombFlash - dt * 2);
@@ -83,7 +99,7 @@ const E = createEngine({
       p.inv = Math.max(0, p.inv - dt); p.shot -= dt; p.bombT = Math.max(0, p.bombT - dt);
       if (p.shot <= 0) {
         p.shot = 0.17; sfx.slice && Math.random() < 0.25 && sfx.slice();
-        const sp = -700, add = (dx, vx) => bullets.push({x: p.x + dx, y: p.y - 28, vx, vy: sp, i});
+        const sp = -700, add = (dx, vx) => { p.shots++; bullets.push({x: p.x + dx, y: p.y - 28, vx, vy: sp, i}); };
         if (p.lvl === 1) add(0, 0); else if (p.lvl === 2) { add(-10, 0); add(10, 0); } else { add(0, 0); add(-12, -140); add(12, 140); }
       }
       if (bomb && p.bombs > 0 && p.bombT <= 0) {
@@ -92,37 +108,81 @@ const E = createEngine({
         pops.push({x: p.x, y: p.y - 60, t: 1, txt: '¡BOMBA!', col: COLORS[i]});
       }
     });
-    // generacion
-    if (!boss && t < BOSS_AT) {
+    // director de oleadas
+    comboT -= dt; if (comboT <= 0) combo = 0; banner.t -= dt;
+    if (!said[1] && t > 20) { said[1] = 1; showBanner('OLEADA 2', '¡Cuidado con los picados!', '#ffa94d', 2.2); }
+    if (!said[2] && t > 42) { said[2] = 1; showBanner('OLEADA 3', '¡Bombarderos en camino!', '#ff6b6b', 2.2); }
+    if (bossWarn > 0) {
+      bossWarn -= dt;
+      if (bossWarn <= 0) { boss = addE({k: 'b', boss: true, x0: W / 2, x: W / 2, y: -140, y0: 130, vx: 90, hp: 100, max: 100, r: 85, sh: 1.2, sc: 5000, phase: 0}); }
+    } else if (!boss && !bossStarted && t >= BOSS_AT) {
+      if (en.length <= 1) { bossStarted = true; bossWarn = 2.8; showBanner('¡ALERTA!', 'Un bombardero gigante se acerca', '#ff6b6b', 2.8); sfx.hurt(); }
+    } else if (!boss && t < BOSS_AT) {
       spawnT -= dt;
-      if (spawnT <= 0) {
-        spawnT = Math.max(0.55, 1.5 - t * 0.012);
-        const r = Math.random(), x = 70 + Math.random() * (W - 140);
-        if (r < 0.62) en.push({k: 's', x, y: -30, vx: 0, vy: 130 + t * 1.2, hp: 1, r: 20, ph: Math.random() * 6, sc: 100});
-        else if (r < 0.9) { for (let n = 0; n < 3; n++) en.push({k: 's', x: x + n * 55 - 55, y: -30 - n * 40, vx: 0, vy: 150, hp: 1, r: 20, ph: 0, sc: 100, sine: true}); }
-        else en.push({k: 'm', x, y: -40, vx: (Math.random() - 0.5) * 60, vy: 70, hp: 6 + Math.floor(t / 20), r: 34, sh: 1, sc: 400});
+      if (spawnT <= 0 && t > 2.8 && en.length < 16) {
+        spawnT = Math.max(1.15, 2.7 - t * 0.022);
+        const pool = t < 18 ? ['line', 'sine', 'v'] : t < 40 ? ['sine', 'v', 'side', 'loop', 'dive', 'line'] : ['v', 'side', 'loop', 'dive', 'dive', 'bomber', 'strafe'];
+        spawnWave(pool[Math.floor(Math.random() * pool.length)], W);
       }
-    } else if (!boss && t >= BOSS_AT && !en.length) {
-      boss = {k: 'b', boss: true, x: W / 2, y: -120, vx: 90, vy: 60, hp: 90, max: 90, r: 85, sh: 1, sc: 5000, ph: 0}; en.push(boss);
-      pops.push({x: W / 2, y: 200, t: 2, txt: '¡JEFE!', col: '#ff6b6b'});
     }
     const alive = P.filter(p => p.alive), tgt = () => alive.length ? alive[Math.floor(Math.random() * alive.length)] : null;
     // movimiento enemigos
     for (const e of en) {
-      e.hit = Math.max(0, (e.hit || 0) - dt); e.ph = (e.ph || 0) + dt;
-      if (!e.hp0) e.hp0 = e.hp;
+      e.hit = Math.max(0, (e.hit || 0) - dt);
+      if (e.age < 0) { e.age += dt; continue; }                       // espera su turno fuera de pantalla
+      const px = e.x, py = e.y; e.age += dt; const a = e.age; e.ph += dt;
+      if (e.boss) {
+        const rt = e.hp / e.max, phs = rt > 0.66 ? 1 : rt > 0.33 ? 2 : 3;
+        if (phs !== e.phase) {
+          if (e.phase) { showBanner('¡FASE ' + phs + '!', phs === 2 ? 'Llama a su escolta' : '¡Fuego en espiral!', '#ff6b6b', 2); fx.shake(14); fx.ring(e.x, e.y, 420, '#ff8787'); fx.boom(e.x, e.y + 20, 130, E.q); sfx.boom(); items.push({x: e.x, y: e.y + 60, vy: 80, k: 'H'}); eb = []; }
+          e.phase = phs;
+        }
+        if (a < 2.4) e.y += (e.y0 - e.y) * Math.min(1, dt * 1.5) + 18 * dt;
+        else {
+          const spd = [0, 90, 125, 150][phs]; e.vx = (e.vx < 0 ? -1 : 1) * spd; e.x += e.vx * dt; if (e.x < 130 || e.x > W - 130) e.vx *= -1;
+          if (phs >= 2 && (e.esc = (e.esc === undefined ? 3 : e.esc) - dt) <= 0) { e.esc = 6.5; for (const sx of [-95, 95]) addE({x0: e.x + sx, y0: e.y + 40, mv: 'line', vy: 230, sh: undefined}); }
+          if (phs === 3 && (e.ch = (e.ch === undefined ? 2.5 : e.ch) - dt) <= 0) { e.ch = 5.5; e.chT = 1.6; }
+          if (e.chT > 0) { e.chT -= dt; e.y = e.y0 + Math.sin((1 - e.chT / 1.6) * Math.PI) * 190; } else e.y += (e.y0 - e.y) * Math.min(1, dt * 3);
+        }
+      } else if (e.mv === 'line') { e.x = e.x0; e.y = e.y0 + e.vy * a; }
+      else if (e.mv === 'sine') { e.x = e.x0 + Math.sin(a * 2.4) * e.amp; e.y = e.y0 + e.vy * a; }
+      else if (e.mv === 'arc') { e.x = e.x0 + e.dir * a * 250; e.y = e.y0 + e.amp * Math.sin(a * 1.2) + a * 35; }
+      else if (e.mv === 'loop') {
+        const R = 70, cx = e.x0 + R, cy = e.y0 + 240, T1 = 1.2, T2 = 2.2;
+        if (a < T1) { e.x = e.x0; e.y = e.y0 + a * 200; }
+        else if (a < T1 + T2) { const g = (a - T1) / T2 * Math.PI * 2; e.x = cx - R * Math.cos(g); e.y = cy + R * Math.sin(g); }
+        else { e.x = e.x0; e.y = cy + (a - T1 - T2) * 230; }
+      }
+      else if (e.mv === 'hover') { if (a < 11) { e.y += (e.y0 - e.y) * Math.min(1, dt * 1.6); e.x = e.x0 + Math.sin(e.ph * 0.8) * 190; } else e.y += 120 * dt; }
+      else if (e.mv === 'dive') {
+        const tg0 = alive[0];
+        if (e.st === 0) {
+          if (tg0) e.x += (clamp(tg0.x, 60, W - 60) - e.x) * Math.min(1, dt * 1.8); else e.x = e.x0;
+          e.y += (110 - e.y) * Math.min(1, dt * 3);
+          if (a > 1.7) { e.st = 1; e.st1 = a; e.tx = tg0 ? tg0.x : e.x; e.ty = tg0 ? tg0.y : H; }
+        } else if (e.st === 1) {
+          e.x += Math.sin(a * 70) * 1.6;
+          if (a - e.st1 > 0.6) { e.st = 2; const an = Math.atan2(e.ty - e.y, e.tx - e.x); e.vx = Math.cos(an) * 560; e.vy = Math.sin(an) * 560; }
+        } else { e.x += e.vx * dt; e.y += e.vy * dt; }
+      }
+      if (!e.boss) { const vx = (e.x - px) / dt, vy = (e.y - py) / dt; if (Math.hypot(vx, vy) > 30 || e.st === 1) { if (e.st !== 1) e.rot += ang(Math.atan2(vx, -vy), e.rot) * Math.min(1, dt * 8); else e.rot += ang(Math.atan2(e.tx - e.x, -(e.ty - e.y)), e.rot) * Math.min(1, dt * 10); } }
       if (e.hp0 > 1 && e.hp <= e.hp0 * 0.5 && e.y > 0 && (e.sm = (e.sm || 0) - dt) <= 0) { e.sm = e.boss ? 0.07 : 0.1; fx.smoke(e.x + (Math.random() - 0.5) * (e.boss ? 120 : 30), e.y + (e.boss ? 30 : 12), e.boss ? 60 : 34, 0.9); }
-      if (e.boss) { e.y = Math.min(130, e.y + e.vy * dt); e.x += e.vx * dt; if (e.x < 120 || e.x > W - 120) e.vx *= -1; }
-      else { e.x += (e.sine ? Math.sin(e.ph * 3 + e.x) * 120 : (e.vx || 0)) * dt; e.y += e.vy * dt; }
       if (e.sh !== undefined) {
         e.sh -= dt;
-        if (e.sh <= 0 && e.y > 0) {
+        if (e.sh <= 0 && e.y > 0 && e.y < H - 120) {
           const tg = tgt();
           if (e.boss) {
-            e.sh = e.hp < e.max * 0.5 ? 0.55 : 0.85; const n = e.hp < e.max * 0.5 ? 7 : 5;
-            for (let k = 0; k < n; k++) { const a = Math.PI / 2 + (k - (n - 1) / 2) * 0.28 + Math.sin(e.ph * 2) * 0.15; eb.push({x: e.x, y: e.y + 50, vx: Math.cos(a) * 220, vy: Math.sin(a) * 220}); }
+            if (e.phase === 3) { e.sh = 0.13; e.sp = (e.sp || 0) + 0.55; for (let k = 0; k < 2; k++) { const g = e.sp + k * Math.PI; eb.push({x: e.x, y: e.y + 45, vx: Math.cos(g) * 210, vy: Math.abs(Math.sin(g)) * 190 + 70}); } }
+            else {
+              const n = e.phase === 2 ? 7 : 5; e.sh = e.phase === 2 ? 0.75 : 0.95;
+              for (let k = 0; k < n; k++) { const g = Math.PI / 2 + (k - (n - 1) / 2) * 0.28 + Math.sin(e.ph * 2) * 0.15; eb.push({x: e.x, y: e.y + 50, vx: Math.cos(g) * 220, vy: Math.sin(g) * 220}); }
+              if (e.phase === 2 && tg) { const g = Math.atan2(tg.y - e.y, tg.x - e.x); for (const o of [-0.12, 0.12]) eb.push({x: e.x, y: e.y + 30, vx: Math.cos(g + o) * 300, vy: Math.sin(g + o) * 300}); }
+            }
+          } else if (e.k === 'm') {
+            e.sh = 1.3 + Math.random() * 0.6;
+            if (tg) { const g = Math.atan2(tg.y - e.y, tg.x - e.x); for (const o of [-0.25, 0, 0.25]) eb.push({x: e.x, y: e.y + 20, vx: Math.cos(g + o) * 250, vy: Math.sin(g + o) * 250}); }
           } else {
-            e.sh = 1.5 + Math.random(); if (tg) { const a = Math.atan2(tg.y - e.y, tg.x - e.x); eb.push({x: e.x, y: e.y + 20, vx: Math.cos(a) * 240, vy: Math.sin(a) * 240}); }
+            e.sh = 1.8 + Math.random() * 1.2; if (tg) { const g = Math.atan2(tg.y - e.y, tg.x - e.x); eb.push({x: e.x, y: e.y + 20, vx: Math.cos(g) * 240, vy: Math.sin(g) * 240}); }
           }
         }
       }
@@ -130,35 +190,36 @@ const E = createEngine({
     // balas jugador vs enemigos
     for (const b of bullets) {
       b.x += b.vx * dt; b.y += b.vy * dt;
-      for (const e of en) if (!b.dead && e.y > -20 && Math.hypot(b.x - e.x, b.y - e.y) < e.r + 6) { b.dead = true; e.hp--; e.hit = 0.08; e.by = b.i; }
+      for (const e of en) if (!b.dead && e.age >= 0 && e.y > -20 && Math.hypot(b.x - e.x, b.y - e.y) < e.r + 6) { b.dead = true; e.hp--; e.hit = 0.08; e.by = b.i; if (P[b.i]) P[b.i].hits++; if (E.q < 3) fx.sparks(b.x, b.y, 3, '#fff6c9', 220); }
     }
     bullets = bullets.filter(b => !b.dead && b.y > -30);
     for (const e of en) if (e.hp <= 0 && !e.dead) {
-      e.dead = true; const p = P[e.by !== undefined ? e.by : 0]; if (p) p.score += e.sc; sfx.boom();
+      e.dead = true; const p = P[e.by !== undefined ? e.by : 0]; combo++; comboT = 2.2; const mult = Math.min(3, 1 + Math.floor(combo / 5) * 0.5); e.pts = Math.round(e.sc * mult); if (p) { p.score += e.pts; p.kills++; } sfx.boom();
       if (e.boss) { fx.boom(e.x, e.y, 260, E.q); for (let k = 1; k < 7; k++) { const bx = e.x, by = e.y; fx.after(k * 0.14, () => fx.boom(bx + (Math.random() - 0.5) * 220, by + (Math.random() - 0.5) * 90, 120 + Math.random() * 60, E.q)); } }
       else fx.boom(e.x, e.y, e.k === 'm' ? 140 : 90, E.q);
       for (let k = 0; k < (e.boss ? 60 : 12); k++) { const a = Math.random() * 6.28, s = 60 + Math.random() * (e.boss ? 400 : 220); parts.push({x: e.x, y: e.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.4 + Math.random() * 0.6, s: 3 + Math.random() * 5, col: Math.random() < 0.5 ? '#ffb347' : '#ffe066'}); }
-      pops.push({x: e.x, y: e.y, t: 0.7, txt: '+' + e.sc, col: p ? COLORS[e.by || 0] : '#fff'});
-      if (!e.boss && Math.random() < (e.k === 'm' ? 0.7 : 0.1)) items.push({x: e.x, y: e.y, vy: 90, k: ['P', 'P', 'B', 'H'][Math.floor(Math.random() * 4)]});
+      pops.push({x: e.x, y: e.y, t: 0.7, txt: '+' + e.pts + (mult > 1 ? ' x' + mult : ''), col: p ? COLORS[e.by || 0] : '#fff'});
+      if (!e.boss && Math.random() < (e.k === 'm' ? 0.7 : e.k === 'd' ? 0.25 : 0.1)) items.push({x: e.x, y: e.y, vy: 90, k: ['P', 'P', 'B', 'H'][Math.floor(Math.random() * 4)]});
       if (e.boss) { won = true; P.forEach(q => { if (q.alive) q.score += 2000; }); }
     }
-    en = en.filter(e => !e.dead && e.y < H + 60);
+    en = en.filter(e => !e.dead && e.y < H + 80 && e.x > -260 && e.x < W + 260);
     // balas enemigas y choques
     for (const b of eb) { b.x += b.vx * dt; b.y += b.vy * dt; }
     eb = eb.filter(b => b.y < H + 20 && b.y > -40 && b.x > -20 && b.x < W + 20);
     for (const p of P) {
       if (!p.alive || p.inv > 0) continue;
       let hit = eb.some(b => Math.hypot(b.x - p.x, b.y - p.y) < 20);
-      if (!hit) hit = en.some(e => !e.boss && Math.hypot(e.x - p.x, e.y - p.y) < e.r + 14) || (boss && Math.hypot(boss.x - p.x, boss.y - p.y) < 70);
+      if (!hit) hit = en.some(e => !e.boss && e.age >= 0 && Math.hypot(e.x - p.x, e.y - p.y) < e.r + 14) || (boss && Math.hypot(boss.x - p.x, boss.y - p.y) < 70);
       if (hit) {
-        p.hp--; p.inv = 1.6; p.lvl = Math.max(1, p.lvl - 1); flash = 0.4; sfx.hurt(); eb = eb.filter(b => Math.hypot(b.x - p.x, b.y - p.y) > 60);
+        combo = 0; p.hp--; p.inv = 1.6; p.lvl = Math.max(1, p.lvl - 1); flash = 0.4; sfx.hurt(); eb = eb.filter(b => Math.hypot(b.x - p.x, b.y - p.y) > 60);
         fx.shake(9); fx.sparks(p.x, p.y, 10, '#ff8787', 260);
         if (p.hp <= 0) { fx.boom(p.x, p.y, 120, E.q); p.alive = false; for (let k = 0; k < 24; k++) { const a = Math.random() * 6.28, s = 60 + Math.random() * 260; parts.push({x: p.x, y: p.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.6, s: 4, col: '#ff8787'}); } }
       }
     }
     // mejoras
     for (const it of items) {
-      it.y += it.vy * dt;
+      const near = P.filter(q => q.alive).sort((u, v) => Math.hypot(it.x - u.x, it.y - u.y) - Math.hypot(it.x - v.x, it.y - v.y))[0];
+      if (near && Math.hypot(it.x - near.x, it.y - near.y) < 160) { const g = Math.atan2(near.y - it.y, near.x - it.x); it.x += Math.cos(g) * 340 * dt; it.y += Math.sin(g) * 340 * dt; } else it.y += it.vy * dt;
       for (const p of P) if (p.alive && Math.hypot(it.x - p.x, it.y - p.y) < 34) {
         it.dead = true; sfx.coin();
         if (it.k === 'P') p.lvl = Math.min(3, p.lvl + 1); else if (it.k === 'B') p.bombs = Math.min(4, p.bombs + 1); else p.hp = Math.min(5, p.hp + 1);
@@ -185,12 +246,21 @@ const E = createEngine({
       for (const it of items) { if (!spr(c, 'pow_' + it.k, it.x, it.y + Math.sin(performance.now() / 180 + it.x) * 3, 54, 0, false, false)) { c.fillStyle = '#ffd43b'; c.beginPath(); c.arc(it.x, it.y, 15, 0, 7); c.fill(); c.fillStyle = '#222'; c.font = '800 16px system-ui'; c.textAlign = 'center'; c.fillText(it.k, it.x, it.y + 6); } }
       // enemigos
       for (const e of en) {
+        if (e.age < 0) continue;
         const hit = e.hit > 0;
         if (e.boss) {
           spr(c, 'enemy_air_boss', e.x, e.y + 20, 330, Math.PI, hit, sh);
-          E.panel(W / 2 - 150, H - 36, 300, 22); c.fillStyle = '#ff6b6b'; c.fillRect(W / 2 - 146, H - 32, 292 * clamp(e.hp / e.max, 0, 1), 14); continue;
+          E.panel(W / 2 - 150, H - 36, 300, 22); c.fillStyle = '#ff6b6b'; c.fillRect(W / 2 - 146, H - 32, 292 * clamp(e.hp / e.max, 0, 1), 14);
+          c.fillStyle = '#ffffff55'; for (const q of [0.33, 0.66]) c.fillRect(W / 2 - 146 + 292 * q - 1, H - 32, 2, 14);
+          continue;
         }
-        spr(c, e.k === 'm' ? 'enemy_air_m' : 'enemy_air_s', e.x, e.y, e.k === 'm' ? 132 : 82, Math.PI + (e.sine ? Math.cos(e.ph * 3 + e.x) * 0.25 : 0), hit, sh);
+        if (e.k === 'd' && e.st === 1) {                                   // aviso de la picada
+          const bl = 0.4 + 0.4 * Math.sin(performance.now() / 45);
+          c.save(); c.globalCompositeOperation = 'lighter'; c.strokeStyle = `rgba(255,70,70,${bl})`; c.lineWidth = 4; c.setLineDash([16, 12]); c.beginPath(); c.moveTo(e.x, e.y); c.lineTo(e.tx, e.ty + 120); c.stroke(); c.setLineDash([]);
+          c.fillStyle = `rgba(255,60,60,${bl * 0.6})`; c.beginPath(); c.arc(e.x, e.y, 46, 0, 7); c.fill(); c.restore();
+        }
+        if (e.k === 'd') spr(c, 'enemy_air_d', e.x, e.y, 96, e.rot, hit, sh);
+        else spr(c, e.k === 'm' ? 'enemy_air_m' : 'enemy_air_s', e.x, e.y, e.k === 'm' ? 132 : 82, e.rot, hit, sh);
       }
       // balas
       for (const b of bullets) c.drawImage(BUL_P, b.x - 8, b.y - 20);
@@ -222,10 +292,17 @@ const E = createEngine({
         c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText(p.score, x + 18, 55);
         c.textAlign = 'right'; c.font = '15px system-ui'; c.fillStyle = '#ff6b81'; c.fillText('♥'.repeat(Math.max(0, p.hp)), x + 212, 30); c.fillStyle = '#ffd43b'; c.fillText('💣'.repeat(p.bombs), x + 212, 54); c.globalAlpha = 1;
       });
+      if (combo >= 3) { c.textAlign = 'center'; c.globalAlpha = Math.min(1, comboT); E.bigText('COMBO ' + combo, W / 2, 96, 26 + Math.min(10, combo / 2), '#ffd43b'); c.globalAlpha = 1; }
+      if (bossWarn > 0) { c.fillStyle = `rgba(255,0,0,${0.10 + 0.10 * Math.sin(performance.now() / 110)})`; c.fillRect(0, 0, W, H); }
+      if (banner.t > 0) {
+        const k = 1 - banner.t / banner.dur, al = Math.min(1, k * 7, banner.t * 3), sc = 0.8 + 0.2 * Math.min(1, k * 6);
+        c.save(); c.globalAlpha = al; c.translate(W / 2, 200); c.scale(sc, sc); E.bigText(banner.txt, 0, 0, 58, banner.col);
+        c.font = '700 22px system-ui'; c.fillStyle = '#fff'; c.textAlign = 'center'; c.fillText(banner.sub, 0, 40); c.restore(); c.globalAlpha = 1;
+      }
       if (!boss && t < BOSS_AT) { c.fillStyle = '#ffffff22'; c.fillRect(W - 126, 18, 110, 6); c.fillStyle = '#ffd43b'; c.fillRect(W - 126, 18, 110 * clamp(t / BOSS_AT, 0, 1), 6); }
       if (E.usingCam && E.state === 'play') for (let i = 0; i < E.N; i++) if (P[i] && P[i].alive) E.drawSkeleton(c, i, 2);
     } else fx.end(c);
-    if (E.state === 'over') E.ranking(P.map((p, i) => ({i, s: p.score})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' pts'})), won ? '¡MISIÓN CUMPLIDA!' : '¡DERRIBADOS!');
+    if (E.state === 'over') E.ranking(P.map((p, i) => ({i, s: p.score})).sort((a, b) => b.s - a.s).map(r => ({i: r.i, text: r.s + ' pts · ' + P[r.i].kills + ' derribos · ' + Math.min(100, Math.round(100 * P[r.i].hits / Math.max(1, P[r.i].shots))) + '% precisión'})), won ? '¡MISIÓN CUMPLIDA!' : '¡DERRIBADOS!');
   },
   onKey() {},
 });

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atrapa frutas</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {IMG, loadSprites, FRUIT_SPRITES} from './sprites.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {lat, makeKeys, makePointer, hud, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx();
+loadSprites(FRUIT_SPRITES);
+
+const ROUND = 60, FR = ['fruit_apple', 'fruit_orange', 'fruit_melon', 'fruit_lemon'], BY = 468;
+let items = [], bk = [], score = [], combo = [], timeLeft = ROUND, spawnT = 0, pops = [], bgCache = null, kk = null, pointer = null;
+
+function spawn(el) {
+  const bomb = Math.random() < 0.13 + el / ROUND * 0.1, gold = !bomb && Math.random() < 0.06;
+  items.push({x: 50 + Math.random() * 860, y: -50, vy: 190 + el * 3 + Math.random() * 70, rot: 0, vr: (Math.random() - 0.5) * 5, bomb, gold, k: FR[Math.floor(Math.random() * 4)], s: 62});
+}
+const E = createEngine({
+  title: 'Atrapa frutas',
+  desc: 'Mueve tu cesta <b>inclinándote o dando pasos</b> a izquierda y derecha para atrapar la fruta que cae. Las <b>doradas valen más</b> y <b>las bombas te aturden</b>.<br>60 segundos y combos si no fallas ninguna. Gana quien más puntos haga.<br>Sin cámara: <b>← →</b> (J1) · <b>A D</b> (J2), o el <b>ratón / dedo</b> (1 jugador).',
+  music: 'runner', maxPlayers: 4, kbMax: 2, touchOk: true, kbLabel: 'Teclado / ratón (J1: ← → · J2: A D)',
+  hint: 'Después: inclínate a los lados para mover la cesta',
+  start(E) {
+    items = []; pops = []; fx.clear(); timeLeft = ROUND; spawnT = 0.5; score = Array(E.N).fill(0); combo = Array(E.N).fill(0);
+    bk = Array.from({length: E.N}, (_, i) => ({x: 480 + (i - (E.N - 1) / 2) * 140, stun: 0}));
+    if (!kk) kk = makeKeys(); if (!pointer) pointer = makePointer(E);
+  },
+  update(E, dt) {
+    fx.update(dt); timeLeft -= dt; if (timeLeft <= 0) { E.over(); sfx.clear(); return; }
+    const el = ROUND - timeLeft; spawnT -= dt; if (spawnT <= 0) { spawn(el); if (el > 25 && Math.random() < 0.5) spawn(el); spawnT = Math.max(0.38, 0.85 - el * 0.008); }
+    pops.forEach(q => { q.t -= dt; q.y -= 45 * dt; }); pops = pops.filter(q => q.t > 0);
+    bk.forEach((b, i) => {
+      b.stun = Math.max(0, b.stun - dt);
+      if (b.stun > 0) return;
+      let tx = b.x;
+      if (E.usingCam) tx = clamp(480 + lat(E, i) * 460, 60, 900);
+      else if (i === 0 && pointer.has && !kk.axis(0, 'l', 'r')) tx = clamp(pointer.x, 60, 900);
+      else { const d = kk.axis(i, 'l', 'r'); tx = clamp(b.x + d * 700 * dt, 60, 900); b.x = tx; return; }
+      b.x += (tx - b.x) * Math.min(1, dt * 14);
+    });
+    for (const it of items) { it.y += it.vy * dt; it.rot += it.vr * dt; }
+    for (const it of items) {
+      if (it.dead) continue;
+      if (it.y > BY - 30 && it.y < BY + 30) bk.forEach((b, i) => {
+        if (it.dead || b.stun > 0 || Math.abs(it.x - b.x) > 62) return;
+        it.dead = true;
+        if (it.bomb) { b.stun = 1.2; score[i] = Math.max(0, score[i] - 20); combo[i] = 0; fx.boom(it.x, it.y, 110, E.q); sfx.boom(); pops.push({x: it.x, y: it.y - 30, t: 1, txt: '-20', col: '#ff6b6b'}); }
+        else { combo[i]++; const pts = (it.gold ? 50 : 10) + Math.min(30, combo[i] > 3 ? (combo[i] - 3) * 2 : 0); score[i] += pts; sfx.coin(); fx.ring(it.x, BY - 10, 60, it.gold ? '#ffd43b' : COLORS[i]); fx.sparks(it.x, BY - 10, 8, it.gold ? '#ffd43b' : '#fff', 260); pops.push({x: it.x, y: BY - 50, t: 0.8, txt: '+' + pts, col: it.gold ? '#ffd43b' : COLORS[i]}); }
+      });
+      if (!it.dead && it.y > 560) { it.dead = true; if (!it.bomb && bk.length) { let bi = 0; bk.forEach((b, i) => { if (Math.abs(b.x - it.x) < Math.abs(bk[bi].x - it.x)) bi = i; }); combo[bi] = 0; } }
+    }
+    items = items.filter(i => !i.dead);
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H; fx.begin(c);
+    if (!bgCache) {
+      bgCache = document.createElement('canvas'); bgCache.width = W; bgCache.height = H; const b = bgCache.getContext('2d');
+      let g = b.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#ffb86b'); g.addColorStop(0.55, '#ffe0a8'); g.addColorStop(1, '#8fd18a'); b.fillStyle = g; b.fillRect(0, 0, W, H);
+      b.fillStyle = '#f7c16a'; b.beginPath(); b.arc(780, 150, 70, 0, 7); b.fill();
+      for (let k = 0; k < 7; k++) { b.fillStyle = k % 2 ? '#5aa65c' : '#4f9a52'; b.beginPath(); b.moveTo(k * 160 - 40, 440); b.quadraticCurveTo(k * 160 + 40, 300 + (k % 3) * 30, k * 160 + 120, 440); b.fill(); }
+      g = b.createLinearGradient(0, 470, 0, H); g.addColorStop(0, '#6fbf5f'); g.addColorStop(1, '#3e8a3a'); b.fillStyle = g; b.fillRect(0, 490, W, H - 490);
+      b.strokeStyle = '#0002'; b.lineWidth = 2; for (let x = 0; x < W; x += 24) { b.beginPath(); b.moveTo(x, 495); b.lineTo(x + 8, H); b.stroke(); }
+    }
+    c.drawImage(bgCache, 0, 0);
+    if (E.usingCam) E.drawFeed(c, 0.16);
+    if (playing(E)) {
+      for (const it of items) {
+        const im = IMG[it.bomb ? 'fruit_bomb' : it.k], s = it.s * (it.bomb ? 1.1 : 1);
+        c.save(); c.translate(it.x, it.y); c.rotate(it.rot);
+        if (it.gold) { const gl = c.createRadialGradient(0, 0, 4, 0, 0, s); gl.addColorStop(0, '#ffe066bb'); gl.addColorStop(1, '#ffe06600'); c.fillStyle = gl; c.fillRect(-s, -s, s * 2, s * 2); }
+        if (it.bomb) { c.fillStyle = `rgba(255,110,40,${0.15 + 0.12 * Math.sin(performance.now() / 90)})`; c.beginPath(); c.arc(0, 0, s * 0.66, 0, 7); c.fill(); }
+        if (im) { if (it.gold) c.filter = 'sepia(1) saturate(4) hue-rotate(5deg) brightness(1.2)'; c.drawImage(im, -s / 2, -s / 2, s, s); c.filter = 'none'; }
+        c.restore();
+      }
+      bk.forEach((b, i) => {
+        const x = b.x, y = BY, st = b.stun > 0 ? Math.sin(performance.now() / 40) * 5 : 0;
+        c.save(); c.translate(x + st, y); c.globalAlpha = b.stun > 0 ? 0.6 : 1;
+        c.fillStyle = '#0003'; c.beginPath(); c.ellipse(0, 46, 60, 9, 0, 0, 7); c.fill();
+        const g = c.createLinearGradient(0, 0, 0, 46); g.addColorStop(0, '#d9a45b'); g.addColorStop(1, '#8a5a24'); c.fillStyle = g; c.beginPath(); c.moveTo(-58, 0); c.lineTo(58, 0); c.lineTo(42, 46); c.lineTo(-42, 46); c.closePath(); c.fill();
+        c.strokeStyle = '#6b431a'; c.lineWidth = 2; for (let k = -3; k <= 3; k++) { c.beginPath(); c.moveTo(k * 15, 2); c.lineTo(k * 11, 44); c.stroke(); } for (let k = 1; k < 4; k++) { c.beginPath(); c.moveTo(-58 + k * 4, k * 11.5); c.lineTo(58 - k * 4, k * 11.5); c.stroke(); }
+        c.fillStyle = COLORS[i]; c.beginPath(); c.roundRect(-64, -8, 128, 14, 7); c.fill(); c.fillStyle = '#ffffff55'; c.fillRect(-58, -6, 116, 3);
+        c.globalAlpha = 1; c.font = '700 12px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(NAMES[i], 0, 66);
+        c.restore();
+      });
+      for (const q of pops) { c.globalAlpha = Math.min(1, q.t * 2); E.bigText(q.txt, q.x, q.y, 26, q.col); c.globalAlpha = 1; }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (playing(E)) {
+      hud(E, c, E.N, '', i => score[i], i => combo[i] > 3 ? 'x' + combo[i] : '');
+      E.panel(W / 2 - 60, 12, 120, 48); c.textAlign = 'center'; c.font = '800 30px system-ui'; c.fillStyle = timeLeft < 10 ? '#ff6b6b' : '#fff'; c.fillText(Math.ceil(timeLeft), W / 2, 46);
+    }
+    if (E.state === 'over') E.ranking(rankRows(score, s => s + ' pts'), '¡TIEMPO!');
+  },
+  onKey() {},
+});
+window.__atrapa = () => ({items, bk, score});
+</script>
+</body>
+</html>
