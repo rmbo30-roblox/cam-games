@@ -23,6 +23,9 @@ small{color:#64748b}
 <div class="card">
   <p style="margin-top:0">Quién entra, a qué juegos, de qué país y desde qué sitio:</p>
   <a class="btn" id="dash" href="#" target="_blank" rel="noopener noreferrer">Abrir panel de visitas ↗</a>
+  <p style="margin-bottom:0">Contando desde: <b id="since">el principio</b></p>
+  <button id="reset" class="alt">Reiniciar contador (desde hoy)</button> <button id="all" class="alt">Ver todo</button>
+  <p><small>No borra nada en GoatCounter: solo abre el panel mostrando las visitas desde la fecha elegida, así que parte de cero sin perder el historial. Se guarda en este navegador.</small></p>
 </div>
 
 <div class="card">
@@ -42,7 +45,16 @@ function paint() {
   tog.textContent = s ? 'Volver a contar este dispositivo' : 'No contar mis visitas aquí';
 }
 tog.onclick = () => { try { skipped() ? localStorage.removeItem(KEY) : localStorage.setItem(KEY, 't'); } catch (e) {} paint(); };
-document.getElementById('dash').href = (window.CAM_STATS && CAM_STATS.dashboard) || 'https://www.goatcounter.com/';
+const SK = 'gcsince', dash = document.getElementById('dash');
+const base = (window.CAM_STATS && CAM_STATS.dashboard) || 'https://www.goatcounter.com/';
+function paintDash() {
+  let d = ''; try { d = localStorage.getItem(SK) || ''; } catch (e) {}
+  document.getElementById('since').textContent = d || 'el principio';
+  dash.href = d ? base + (base.includes('?') ? '&' : '?') + 'period-start=' + d + '&period-end=' + new Date().toISOString().slice(0, 10) : base;
+}
+document.getElementById('reset').onclick = () => { try { localStorage.setItem(SK, new Date().toISOString().slice(0, 10)); } catch (e) {} paintDash(); };
+document.getElementById('all').onclick = () => { try { localStorage.removeItem(SK); } catch (e) {} paintDash(); };
+paintDash();
 paint();
 </script>
 </body>
