@@ -50,9 +50,9 @@ export function createEngine(cfg) {
   const maxN = cfg.maxPlayers || 4;
   // cfg.mode: 'pose' (cuerpo, por defecto) | 'hands' (manos y gestos) | 'face' (cara y expresiones)
   const MODE = cfg.mode || 'pose', BODY = MODE === 'pose';
-  const MODELS = {pose: 'pose_landmarker_lite.task', hands: 'gesture_recognizer.task', face: 'face_landmarker.task'};
+  const MODELS = {pose: 'pose_landmarker_lite.task', hands: 'gesture_recognizer.task', face: 'face_landmarker.task', seg: 'selfie_segmenter.tflite'};
   const modelUrl = () => new URL('./models/' + MODELS[MODE], location.href).href;
-  const taskN = n => MODE === 'hands' ? (cfg.hands || 2) : n;      // cuántas manos/caras/personas buscar
+  const taskN = n => MODE === 'hands' ? (cfg.hands || 2) : MODE === 'seg' ? 1 : n;      // cuántas manos/caras/personas buscar
   document.title = cfg.title;
   const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
   document.body.insertAdjacentHTML('afterbegin', `
@@ -178,6 +178,7 @@ export function createEngine(cfg) {
     detMs = detMs * 0.8 + m.ms * 0.2; detCount++; detN++;
     if (BODY) processPoses(m.lm || [], wInfo.sw, wInfo.vh, true);
     else if (MODE === 'hands') processHands((m.res && m.res.hands) || [], wInfo.sw, wInfo.vh);
+    else if (MODE === 'seg') processSeg(m.res && m.res.mask, wInfo.sw, wInfo.vh);
     else processFaces((m.res && m.res.faces) || [], wInfo.sw, wInfo.vh);
   }
   async function startCamera() {
@@ -187,7 +188,7 @@ export function createEngine(cfg) {
       camOn = true; return;
     }
     closeDetectors();
-    msg(BODY ? 'Cargando detector de pose…' : MODE === 'hands' ? 'Cargando detector de manos…' : 'Cargando detector de cara…');
+    msg(BODY ? 'Cargando detector de pose…' : MODE === 'hands' ? 'Cargando detector de manos…' : MODE === 'seg' ? 'Cargando detector de silueta…' : 'Cargando detector de cara…');
     if (typeof Worker !== 'undefined' && !new URLSearchParams(location.search).has('noworker')) {
       try { worker = await initWorker(); } catch (e) { console.warn('Worker no disponible, uso hilo principal:', e); worker = null; }
     }
@@ -196,10 +197,10 @@ export function createEngine(cfg) {
       const fs = await mp.FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', location.href).href);
       const opts = d => {
         const o = {baseOptions: {modelAssetPath: modelUrl(), delegate: d}, runningMode: 'VIDEO'};
-        if (BODY) o.numPoses = N; else if (MODE === 'hands') o.numHands = taskN(N); else { o.numFaces = N; o.outputFaceBlendshapes = true; }
+        if (BODY) o.numPoses = N; else if (MODE === 'hands') o.numHands = taskN(N); else if (MODE === 'seg') { o.outputCategoryMask = true; o.outputConfidenceMasks = false; } else { o.numFaces = N; o.outputFaceBlendshapes = true; }
         return o;
       };
-      const Cls = BODY ? mp.PoseLandmarker : MODE === 'hands' ? mp.GestureRecognizer : mp.FaceLandmarker;
+      const Cls = BODY ? mp.PoseLandmarker : MODE === 'hands' ? mp.GestureRecognizer : MODE === 'seg' ? mp.ImageSegmenter : mp.FaceLandmarker;
       try { landmarker = await Cls.createFromOptions(fs, opts('GPU')); delegateName = 'GPU'; }
       catch (e) { landmarker = await Cls.createFromOptions(fs, opts('CPU')); delegateName = 'CPU'; }
     }
@@ -219,6 +220,7 @@ export function createEngine(cfg) {
       detCount++; bright = 130;
       if (BODY) processPoses(window.__simPoses || [], 1000, 600);
       else if (MODE === 'hands') setHands(window.__simHands || []);
+      else if (MODE === 'seg') setMask(window.__simMask || null);
       else setFaces(window.__simFaces || []);
       return;
     }
@@ -257,6 +259,17 @@ export function createEngine(cfg) {
       const r = landmarker.recognizeForVideo(grab, t0);
       detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
       processHands((r.landmarks || []).map((l, i) => ({lm: l, gesture: r.gestures && r.gestures[i] && r.gestures[i][0] ? r.gestures[i][0].categoryName : 'None'})), sw, vh);
+    } else if (MODE === 'seg') {
+      const r = landmarker.segmentForVideo(grab, t0), mk = r.categoryMask;
+      detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
+      let mask = null;
+      if (mk) {
+        const src = mk.getAsUint8Array(), sw0 = mk.width, sh0 = mk.height, MW = 128, MH = 72, o = new Uint8Array(MW * MH);
+        for (let y = 0; y < MH; y++) { const row = ((y + 0.5) * sh0 / MH | 0) * sw0; for (let x = 0; x < MW; x++) o[y * MW + x] = src[row + ((x + 0.5) * sw0 / MW | 0)] === 0 ? 1 : 0; }
+        mask = {w: MW, h: MH, data: o};
+      }
+      try { r.close(); } catch (e) {}
+      processSeg(mask, sw, vh);
     } else {
       const r = landmarker.detectForVideo(grab, t0);
       detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
@@ -286,6 +299,39 @@ export function createEngine(cfg) {
     E.hands = hs;
     T.forEach((t, i) => { t.present = i === 0 ? hs.length > 0 : hs.length > i; });
   }
+  /* ---- silueta: máscara 128x72 (1 = persona) en la orientación de la cámara; los helpers hacen el espejo ---- */
+  let maskCv = null, maskImg = null, maskDirty = true;
+  function processSeg(mask, sw, vh) {
+    setMask(mask);
+    testInfo.w = sw; testInfo.h = vh;
+    drawPreviewTask();
+  }
+  function setMask(mask) {
+    E.mask = mask; maskDirty = true;
+    let n = 0; if (mask) { const d = mask.data; for (let i = 0; i < d.length; i += 3) n += d[i]; E.cover = n * 3 / d.length; } else E.cover = 0;
+    T.forEach((t, i) => { t.present = i === 0 && E.cover >= 0.015; });
+  }
+  E.mask = null; E.cover = 0;
+  E.maskAt = (x, y) => {
+    const m = E.mask; if (!m) return 0;
+    const mx = Math.floor((1 - x / W) * m.w), my = Math.floor(y / H * m.h);
+    return mx < 0 || my < 0 || mx >= m.w || my >= m.h ? 0 : m.data[my * m.w + mx];
+  };
+  E.maskCover = (x, y, r) => {                                      // fracción (0..1) del círculo ocupada por el cuerpo
+    let n = 0, k = 0;
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { if (i * i + j * j > 5) continue; k++; n += E.maskAt(x + i * r / 2, y + j * r / 2); }
+    return n / k;
+  };
+  E.drawMask = (c, color, alpha) => {                               // pinta la silueta (en espejo) sobre el lienzo
+    const m = E.mask; if (!m) return;
+    if (!maskCv) { maskCv = document.createElement('canvas'); maskCv.width = m.w; maskCv.height = m.h; maskImg = maskCv.getContext('2d').createImageData(m.w, m.h); }
+    if (maskDirty || E.maskColor !== color) {
+      const rgb = [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16)], d = maskImg.data;
+      for (let i = 0; i < m.data.length; i++) { const v = m.data[i]; d[i * 4] = rgb[0]; d[i * 4 + 1] = rgb[1]; d[i * 4 + 2] = rgb[2]; d[i * 4 + 3] = v ? 255 : 0; }
+      maskCv.getContext('2d').putImageData(maskImg, 0, 0); maskDirty = false; E.maskColor = color;
+    }
+    c.save(); c.globalAlpha = alpha == null ? 1 : alpha; c.imageSmoothingEnabled = true; c.translate(W, 0); c.scale(-1, 1); c.drawImage(maskCv, 0, 0, W, H); c.restore();
+  };
   const bsv = (bs, k) => (bs && bs[k]) || 0;
   function processFaces(list, sw, vh) {
     const fs = list.map(f => {
@@ -322,6 +368,11 @@ export function createEngine(cfg) {
     pctx.fillStyle = '#69db7c'; pctx.strokeStyle = '#69db7c'; pctx.lineWidth = 2;
     for (const h of E.hands || []) {
       for (const [a, b] of HAND_BONES) { pctx.beginPath(); pctx.moveTo((1 - h.lm[a].x) * pw, h.lm[a].y * ph); pctx.lineTo((1 - h.lm[b].x) * pw, h.lm[b].y * ph); pctx.stroke(); }
+    }
+    if (MODE === 'seg' && E.mask) {
+      const m = E.mask, id = pctx.getImageData(0, 0, pw, ph), d = id.data;
+      for (let y = 0; y < ph; y++) for (let x = 0; x < pw; x++) if (m.data[Math.floor(y / ph * m.h) * m.w + Math.floor((1 - x / pw) * m.w)]) { const i = (y * pw + x) * 4; d[i] = d[i] * 0.4; d[i + 1] = d[i + 1] * 0.4 + 150; d[i + 2] = d[i + 2] * 0.4; }
+      pctx.putImageData(id, 0, 0);
     }
     for (const f of E.faces || []) for (let i = 0; i < f.lm.length; i += 6) pctx.fillRect((1 - f.lm[i].x) * pw - 1, f.lm[i].y * ph - 1, 2, 2);
   }
@@ -428,7 +479,7 @@ export function createEngine(cfg) {
       ctx.textAlign = 'left'; ctx.font = '700 20px system-ui'; ctx.fillStyle = COLORS[r.i]; ctx.fillText(NAMES[r.i], W / 2 - 170, y + 31);
       ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.fillText(r.text, W / 2 + 210, y + 31);
     });
-    if (E.overT > 1.2) E.bigText(E.usingCam ? (BODY ? '¡Salta para jugar otra vez!' : MODE === 'hands' ? 'Muestra la mano abierta para jugar otra vez' : '¡Abre bien la boca para jugar otra vez!') : 'Pulsa Espacio para jugar otra vez', W / 2, H - 50, 26, '#69db7c');
+    if (E.overT > 1.2) E.bigText(E.usingCam ? (BODY ? '¡Salta para jugar otra vez!' : MODE === 'hands' ? 'Muestra la mano abierta para jugar otra vez' : MODE === 'seg' ? 'Toca la pantalla o pulsa Espacio para jugar otra vez' : '¡Abre bien la boca para jugar otra vez!') : 'Pulsa Espacio para jugar otra vez', W / 2, H - 50, 26, '#69db7c');
   };
 
   /* ---------------- estados ---------------- */
@@ -535,7 +586,10 @@ export function createEngine(cfg) {
     if (!SIM && grab.width) { c.save(); c.globalAlpha = 0.92; c.translate(W, 0); c.scale(-1, 1); c.drawImage(grab, 0, 0, W, H); c.restore(); }
     c.lineWidth = 3; c.lineCap = 'round';
     const lines = [];
-    if (MODE === 'hands') {
+    if (MODE === 'seg') {
+      E.drawMask(c, '#69db7c', 0.55);
+      lines.push(E.cover >= 0.015 ? 'Veo tu silueta (' + Math.round(E.cover * 100) + '% de la imagen): mueve los brazos y comprueba que te sigue' : 'No veo a nadie: ponte frente a la cámara, con buena luz');
+    } else if (MODE === 'hands') {
       c.strokeStyle = '#69db7c'; c.fillStyle = '#ffd43b';
       for (const h of E.hands) {
         if (h.lm) for (const [a, b] of HAND_BONES) { c.beginPath(); c.moveTo((1 - h.lm[a].x) * W, h.lm[a].y * H); c.lineTo((1 - h.lm[b].x) * W, h.lm[b].y * H); c.stroke(); }
@@ -557,7 +611,7 @@ export function createEngine(cfg) {
       lines.push(E.faces.length ? 'Veo tu cara: sonríe, abre la boca, levanta las cejas, guiña un ojo' : 'No veo tu cara: mira a la cámara con buena luz y sin gorra');
     }
     E.bigText('Prueba de cámara', W / 2, 52, 34, '#fff');
-    E.bigText(lines[0], W / 2, H - 70, 20,(MODE === 'hands' ? E.hands.length : E.faces.length) ? '#69db7c' : '#ff8787');
+    E.bigText(lines[0], W / 2, H - 70, 20, (MODE === 'hands' ? E.hands.length : MODE === 'seg' ? E.cover >= 0.015 : E.faces.length) ? '#69db7c' : '#ff8787');
     c.textAlign = 'center';
   }
   function drawTestScreen() {
@@ -596,7 +650,7 @@ export function createEngine(cfg) {
       T.forEach(t => t.edge = false);
     } else if (E.state === 'over') {
       E.overT += dt;
-      if (!BODY && E.usingCam) {                       // manos: palma abierta · cara: boca bien abierta
+      if (!BODY && MODE !== 'seg' && E.usingCam) {     // manos: palma abierta · cara: boca bien abierta
         const ok = MODE === 'hands' ? E.hands.some(h => h.gesture === 'Open_Palm') : E.faces.some(f => f.open > 0.6);
         E.confirmT = ok ? E.confirmT + dt : 0;
       }

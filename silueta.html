@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lluvia de meteoritos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const GROUND = 520;
+let score = 0, lives = 3, combo = 0, bestCombo = 0, rocks = [], stars = [], pops = [], spawnT = 0, starT = 3, inv = 0, hurtFlash = 0, dist = 0, pointer = null;
+// cuerpo de teclado: una figura que se mueve con ← → y salta con Espacio (sin cámara)
+const kb = {x: 480, y: GROUND, vy: 0, on: true};
+const FIG_W = 46, FIG_H = 190;
+function figCover(x, y, r) {          // fracción del círculo que cae dentro de la figura de teclado
+  let n = 0, k = 0;
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+    if (i * i + j * j > 5) continue; k++;
+    const px = x + i * r / 2, py = y + j * r / 2, top = kb.y - FIG_H;
+    const head = Math.hypot(px - kb.x, py - (top + 24)) < 26, body = Math.abs(px - kb.x) < FIG_W / 2 && py > top + 46 && py < kb.y;
+    if (head || body) n++;
+  }
+  return n / k;
+}
+const cover = (E, x, y, r) => E.usingCam ? E.maskCover(x, y, r) : figCover(x, y, r);
+function spawnRock() {
+  const big = Math.random() < 0.18, r = big ? 38 : 22 + Math.random() * 8, lvl = Math.min(1, dist / 1400);
+  rocks.push({x: 40 + Math.random() * 880, y: -r, r, vy: (big ? 170 : 210) + lvl * 190 + Math.random() * 60, vx: (Math.random() - 0.5) * 70, rot: 0, big});
+}
+function spawnStar() { stars.push({x: 70 + Math.random() * 820, y: -20, r: 20, vy: 120 + Math.random() * 40, t: 0}); }
+const E = createEngine({
+  title: 'Lluvia de meteoritos', mode: 'seg', maxPlayers: 1, kbMax: 1, touchOk: true,
+  kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (arrastra para moverte)' : 'Teclado (← → y Espacio) o ratón',
+  desc: 'Tu <b>silueta</b> entra en el juego: la cámara te recorta y <b>tu cuerpo de verdad</b> choca con los meteoritos. Esquívalos moviéndote, agachándote o levantando los brazos, y <b>toca las estrellas ⭐</b> con la mano o el cuerpo para sumar puntos.<br>Tienes <b>3 vidas</b> compartidas: si hay varias personas delante de la cámara, juegan juntas.<br>Necesitas espacio: ponte a 2–3 metros para que te vea entero. Sin cámara: ← → para moverte y Espacio para saltar, o arrastra con el ratón.',
+  music: null, hidePreview: true,
+  hint: 'Esquiva los meteoritos con tu cuerpo y toca las estrellas',
+  start(E) { score = 0; lives = 3; combo = 0; bestCombo = 0; rocks = []; stars = []; pops = []; spawnT = 1.2; starT = 3; inv = 0; hurtFlash = 0; dist = 0; kb.x = 480; kb.y = GROUND; kb.vy = 0; fx.clear(); if (!pointer) pointer = makePointer(E); keys.took('Space'); },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 40 * dt; }); pops = pops.filter(p => p.t > 0);
+    inv = Math.max(0, inv - dt); hurtFlash = Math.max(0, hurtFlash - dt);
+    if (!E.usingCam) {          // cuerpo de teclado / dedo
+      const ax = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+      if (ax) kb.x += ax * 420 * dt; else if (pointer && pointer.down) kb.x += clamp(pointer.x - kb.x, -520 * dt, 520 * dt);
+      kb.x = clamp(kb.x, 40, 920);
+      if ((keys.took('Space') || keys.took('ArrowUp') || (pointer && pointer.down && pointer.y < 300 && kb.y >= GROUND)) && kb.y >= GROUND) kb.vy = -640;
+      kb.vy += 1800 * dt; kb.y = Math.min(GROUND, kb.y + kb.vy * dt); if (kb.y >= GROUND) kb.vy = 0;
+    } else if (E.cover < 0.015) return;          // nadie delante de la cámara: el juego espera
+    dist += 80 * dt; const lvl = Math.min(1, dist / 1400);
+    spawnT -= dt; if (spawnT <= 0) { spawnRock(); spawnT = 1.05 - 0.6 * lvl + Math.random() * 0.4; if (lvl > 0.5 && Math.random() < 0.3) spawnRock(); }
+    starT -= dt; if (starT <= 0) { spawnStar(); starT = 3 + Math.random() * 2.5; }
+    for (const r of rocks) { r.x += r.vx * dt; r.y += r.vy * dt; r.rot += dt * 3; }
+    for (const s of stars) { s.y += s.vy * dt; s.t += dt; }
+    // choques
+    for (const r of rocks) {
+      if (r.dead) continue;
+      if (r.y > GROUND + 10) { r.dead = true; fx.sparks(r.x, GROUND, 8, '#ffa94d', 200); continue; }
+      if (inv <= 0 && cover(E, r.x, r.y, r.r * 0.9) > 0.3) {
+        r.dead = true; lives--; combo = 0; inv = 1.4; hurtFlash = 0.35; sfx.hit && sfx.hit();
+        fx.ring(r.x, r.y, 90, '#ff6b6b'); fx.sparks(r.x, r.y, 18, '#ffa94d', 340);
+        if (lives <= 0) { E.over(); return; }
+      }
+    }
+    for (const s of stars) {
+      if (s.dead) continue;
+      if (s.y > H() + 30) { s.dead = true; continue; }
+      if (cover(E, s.x, s.y, s.r * 1.4) > 0.12) {
+        s.dead = true; combo++; bestCombo = Math.max(bestCombo, combo);
+        const p = 100 + Math.min(combo - 1, 8) * 25; score += p; sfx.pass();
+        fx.ring(s.x, s.y, 70, '#ffd43b'); fx.sparks(s.x, s.y, 14, '#ffe066', 280); pops.push({x: s.x, y: s.y - 20, t: 0.9, txt: '+' + p});
+      }
+    }
+    rocks = rocks.filter(r => !r.dead); stars = stars.filter(s => !s.dead);
+    score += Math.round(dt * 10 * (1 + lvl)) ;     // sobrevivir también suma
+  },
+  draw(E, c) {
+    const W = E.W, Hh = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, Hh); bg.addColorStop(0, '#0a0620'); bg.addColorStop(1, '#2a1650'); c.fillStyle = bg; c.fillRect(0, 0, W, Hh);
+    for (let i = 0; i < 40; i++) { c.fillStyle = 'rgba(255,255,255,' + (0.3 + 0.4 * ((i * 37) % 10) / 10) + ')'; c.fillRect((i * 173) % W, (i * 91 + E.t * 6) % Hh, 2, 2); }
+    if (playing(E)) {
+      if (E.usingCam) { E.drawFeed(c, 0.28); E.drawMask(c, inv > 0 && Math.floor(E.t * 10) % 2 ? '#ff8787' : '#69db7c', 0.6); }
+      else {
+        const top = kb.y - FIG_H; c.globalAlpha = inv > 0 && Math.floor(E.t * 10) % 2 ? 0.35 : 1; c.fillStyle = '#69db7c';
+        c.beginPath(); c.arc(kb.x, top + 24, 26, 0, 7); c.fill(); c.beginPath(); c.roundRect(kb.x - FIG_W / 2, top + 50, FIG_W, FIG_H - 50, 14); c.fill(); c.globalAlpha = 1;
+      }
+      c.fillStyle = '#ffffff22'; c.fillRect(0, GROUND + 6, W, 4);
+      for (const s of stars) { c.save(); c.translate(s.x, s.y); c.rotate(s.t * 2); c.fillStyle = '#ffd43b'; c.strokeStyle = '#fff3a0'; c.lineWidth = 3; c.beginPath(); for (let i = 0; i < 10; i++) { const a = i * Math.PI / 5 - Math.PI / 2, rr = i % 2 ? s.r * 0.45 : s.r * 1.1; c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } c.closePath(); c.fill(); c.stroke(); c.restore(); }
+      for (const r of rocks) {
+        c.save(); c.translate(r.x, r.y); c.rotate(r.rot);
+        const tail = c.createLinearGradient(0, -r.r * 4, 0, 0); tail.addColorStop(0, 'rgba(255,140,40,0)'); tail.addColorStop(1, 'rgba(255,140,40,0.55)'); c.save(); c.rotate(-r.rot); c.fillStyle = tail; c.beginPath(); c.moveTo(-r.r * 0.8, 0); c.lineTo(r.r * 0.8, 0); c.lineTo(0, -r.r * 4); c.closePath(); c.fill(); c.restore();
+        c.fillStyle = r.big ? '#b45309' : '#d9480f'; c.strokeStyle = '#ffd8a8'; c.lineWidth = 3; c.beginPath();
+        for (let i = 0; i < 9; i++) { const a = i / 9 * Math.PI * 2, rr = r.r * (0.82 + 0.22 * ((i * 7) % 3) / 2); c.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); } c.closePath(); c.fill(); c.stroke();
+        c.fillStyle = '#7c2d12'; c.beginPath(); c.arc(-r.r * 0.25, -r.r * 0.15, r.r * 0.2, 0, 7); c.fill(); c.beginPath(); c.arc(r.r * 0.25, r.r * 0.25, r.r * 0.14, 0, 7); c.fill();
+        c.restore();
+      }
+      fx.draw(c, E.q);
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 26, '#ffd43b'); c.globalAlpha = 1; }
+      if (hurtFlash > 0) { c.fillStyle = 'rgba(255,60,60,' + hurtFlash * 0.8 + ')'; c.fillRect(0, 0, W, Hh); }
+      E.panel(16, 14, 200, 56); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('PUNTOS' + (combo > 1 ? ' · racha x' + combo : ''), 30, 33); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(score, 30, 60);
+      E.panel(W - 186, 14, 170, 56); c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('VIDAS', W - 172, 33); c.font = '800 24px system-ui'; c.fillStyle = '#ff6b6b'; c.fillText('♥'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, 3 - lives)), W - 172, 60);
+      if (E.usingCam && E.cover < 0.015 && E.state === 'play') { c.fillStyle = '#000a'; c.fillRect(0, 0, W, Hh); E.bigText('Colócate frente a la cámara', W / 2, 250, 40, '#f0b429'); E.bigText('Necesito verte de cuerpo entero', W / 2, 300, 22, '#cbd5e1'); }
+    }
+    if (E.state === 'over') E.ranking(rankRows([score], s => s + ' pts'), '¡EVACUACIÓN!');
+  },
+  onKey() {},
+});
+const H = () => E.H;
+window.__silueta = () => ({score, lives, combo, rocks: rocks.length, stars: stars.length, inv, dist, kb: {x: kb.x, y: kb.y}, cover: E.cover});
+</script>
+</body>
+</html>

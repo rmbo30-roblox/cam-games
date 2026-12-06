@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Máscaras</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const rr = (c, x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r); };
+// Cada filtro se dibuja en el "espacio de la cara": origen en la nariz, u = ancho de la cara, y negativo hacia arriba, ya girado con la inclinación de la cabeza.
+const FILTERS = [
+  {name: 'Mago', draw(c, f, u, t) {
+    c.fillStyle = '#4b2e83'; c.beginPath(); c.moveTo(-0.55 * u, -0.74 * u); c.lineTo(0.55 * u, -0.74 * u); c.lineTo(0.12 * u, -2.05 * u); c.closePath(); c.fill();
+    c.fillStyle = '#ffd43b'; c.fillRect(-0.55 * u, -0.86 * u, 1.1 * u, 0.12 * u);
+    c.beginPath(); c.ellipse(0, -0.74 * u, 0.78 * u, 0.12 * u, 0, 0, 7); c.fillStyle = '#3a2269'; c.fill();
+    c.fillStyle = '#ffe066'; for (const [x, y, s] of [[-0.15, -1.25, 0.07], [0.18, -1.55, 0.05], [0.0, -1.0, 0.05]]) { c.beginPath(); c.arc(x * u, y * u, s * u, 0, 7); c.fill(); }
+  }},
+  {name: 'Gafas de sol', draw(c, f, u, t) {
+    c.fillStyle = '#10131f'; for (const s of [-1, 1]) { rr(c, s * 0.27 * u - 0.21 * u, -0.28 * u, 0.42 * u, 0.3 * u, 0.1 * u); c.fill(); }
+    c.fillRect(-0.08 * u, -0.2 * u, 0.16 * u, 0.05 * u); c.strokeStyle = '#10131f'; c.lineWidth = 0.04 * u; c.beginPath(); c.moveTo(-0.48 * u, -0.18 * u); c.lineTo(-0.62 * u, -0.22 * u); c.moveTo(0.48 * u, -0.18 * u); c.lineTo(0.62 * u, -0.22 * u); c.stroke();
+    c.fillStyle = '#ffffff55'; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(s * 0.27 * u - 0.12 * u, -0.24 * u); c.lineTo(s * 0.27 * u - 0.03 * u, -0.24 * u); c.lineTo(s * 0.27 * u - 0.15 * u, -0.06 * u); c.lineTo(s * 0.27 * u - 0.2 * u, -0.06 * u); c.fill(); }
+  }},
+  {name: 'Bigote', draw(c, f, u, t) {
+    c.fillStyle = '#2b1b10'; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(0, 0.2 * u); c.bezierCurveTo(s * 0.18 * u, 0.12 * u, s * 0.38 * u, 0.2 * u, s * 0.44 * u, 0.32 * u); c.bezierCurveTo(s * 0.3 * u, 0.28 * u, s * 0.14 * u, 0.3 * u, 0, 0.26 * u); c.fill(); }
+  }},
+  {name: 'Conejo', draw(c, f, u, t) {
+    for (const s of [-1, 1]) { c.save(); c.translate(s * 0.3 * u, -0.95 * u); c.rotate(s * 0.18 + Math.sin(t * 3 + s) * 0.04); c.fillStyle = '#f1f3f5'; c.beginPath(); c.ellipse(0, -0.5 * u, 0.15 * u, 0.55 * u, 0, 0, 7); c.fill(); c.fillStyle = '#ffb3c6'; c.beginPath(); c.ellipse(0, -0.48 * u, 0.08 * u, 0.4 * u, 0, 0, 7); c.fill(); c.restore(); }
+    c.fillStyle = '#ffb3c6'; c.beginPath(); c.arc(0, 0.02 * u, 0.07 * u, 0, 7); c.fill();
+    c.strokeStyle = '#ffffffcc'; c.lineWidth = 0.02 * u; for (const s of [-1, 1]) for (const k of [-1, 0, 1]) { c.beginPath(); c.moveTo(s * 0.1 * u, 0.1 * u + k * 0.03 * u); c.lineTo(s * 0.5 * u, 0.06 * u + k * 0.1 * u); c.stroke(); }
+  }},
+  {name: 'Payaso', draw(c, f, u, t) {
+    const cols = ['#ff6b6b', '#ffd43b', '#4dabf7', '#69db7c', '#da77f2'];
+    for (const s of [-1, 1]) for (let k = 0; k < 4; k++) { c.fillStyle = cols[(k + (s > 0 ? 2 : 0)) % cols.length]; c.beginPath(); c.arc(s * (0.5 + k * 0.1) * u, (-0.55 - k * 0.18) * u + Math.sin(t * 4 + k) * 0.01 * u, 0.2 * u, 0, 7); c.fill(); }
+    c.fillStyle = '#ff2b2b'; c.beginPath(); c.arc(0, 0.02 * u, 0.13 * u, 0, 7); c.fill(); c.fillStyle = '#ffffff88'; c.beginPath(); c.arc(-0.04 * u, -0.03 * u, 0.04 * u, 0, 7); c.fill();
+  }},
+  {name: 'Corona', draw(c, f, u, t) {
+    const y = -0.82 * u; c.fillStyle = '#ffd43b'; c.strokeStyle = '#b8860b'; c.lineWidth = 0.025 * u;
+    c.beginPath(); c.moveTo(-0.48 * u, y); c.lineTo(-0.5 * u, y - 0.4 * u); c.lineTo(-0.25 * u, y - 0.2 * u); c.lineTo(0, y - 0.48 * u); c.lineTo(0.25 * u, y - 0.2 * u); c.lineTo(0.5 * u, y - 0.4 * u); c.lineTo(0.48 * u, y); c.closePath(); c.fill(); c.stroke();
+    for (const [x, col] of [[-0.25, '#ff6b6b'], [0, '#4dabf7'], [0.25, '#69db7c']]) { c.fillStyle = col; c.beginPath(); c.arc(x * u, y - 0.08 * u, 0.045 * u, 0, 7); c.fill(); }
+  }},
+  {name: 'Dragón', draw(c, f, u, t, mouth) {
+    c.fillStyle = '#e9ecef'; for (const s of [-1, 1]) { c.beginPath(); c.moveTo(s * 0.3 * u, -0.78 * u); c.quadraticCurveTo(s * 0.5 * u, -1.1 * u, s * 0.42 * u, -1.35 * u); c.quadraticCurveTo(s * 0.38 * u, -1.05 * u, s * 0.14 * u, -0.74 * u); c.fill(); }
+    c.fillStyle = '#69db7c'; c.beginPath(); c.arc(0, 0.03 * u, 0.07 * u, 0, 7); c.fill();
+    const open = f.open || 0;
+    if (open > 0.3) {                               // fuego por la boca
+      const L = (0.5 + open * 1.6) * u;
+      for (let k = 0; k < 3; k++) { const g = c.createRadialGradient(0, 0.5 * u, 0, 0, 0.5 * u + L * 0.5, L * 0.6); g.addColorStop(0, k === 0 ? '#fff6c2' : k === 1 ? '#ffd43b' : '#ff7a2b'); g.addColorStop(1, '#ff4d0000'); c.fillStyle = g; c.beginPath(); c.moveTo(-0.2 * u + k * 0.05 * u, 0.5 * u); c.quadraticCurveTo(-0.45 * u + Math.sin(t * 20 + k) * 0.08 * u, 0.5 * u + L * 0.6, Math.sin(t * 17 + k) * 0.1 * u, 0.5 * u + L * (1 - k * 0.12)); c.quadraticCurveTo(0.45 * u, 0.5 * u + L * 0.6, 0.2 * u - k * 0.05 * u, 0.5 * u); c.fill(); }
+    }
+  }},
+];
+let fi = 0, pointer = null, prevDown = false, browT = 0, browCool = 0, smileT = 0, flash = 0, toast = '', toastT = 0, photoReq = false, shots = 0, lastBlob = null;
+const say = t => { toast = t; toastT = 2.2; };
+const BTN = {prev: {x: 40, y: 466, w: 70, h: 56}, next: {x: 850, y: 466, w: 70, h: 56}, snap: {x: 430, y: 462, w: 100, h: 64}};
+const inR = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+function snap(E) { photoReq = true; flash = 1; shots++; sfx.star(); }
+function save(blob) {
+  const f = new File([blob], 'mascara.png', {type: 'image/png'});
+  (async () => {
+    try { if (navigator.canShare && navigator.canShare({files: [f]})) { await navigator.share({files: [f], title: 'Mi foto con máscara'}); say('¡Foto lista!'); return; } } catch (e) {}
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'mascara.png'; document.body.appendChild(a); a.click(); a.remove(); say('¡Foto descargada!');
+  })();
+}
+const E = createEngine({
+  title: 'Máscaras', mode: 'face', maxPlayers: 2,
+  desc: 'Pruébate <b>sombreros, gafas, bigotes, orejas y hasta un dragón</b> que sigue tu cabeza. <b>Levanta las cejas</b> para cambiar de máscara (o toca las flechas), y <b>sonríe mucho un momento</b> para sacarte una foto y guardarla.<br>El <b>Dragón</b> escupe fuego cuando abres la boca. Con 2 jugadores, cada uno lleva una máscara distinta.<br>Sin cámara: <b>← →</b> cambian de máscara, <b>Espacio</b> abre la boca y <b>Enter</b> saca la foto, sobre una cara de muestra.',
+  music: null, hidePreview: true, kbMax: 1, touchOk: true, kbLabel: 'Sin cámara (cara de muestra)',
+  hint: 'Mira a la cámara y sonríe',
+  start(E) { fi = 0; browT = 0; browCool = 0; smileT = 0; flash = 0; shots = 0; photoReq = false; fx.clear(); if (!pointer) pointer = makePointer(E); ['ArrowLeft', 'ArrowRight', 'Enter'].forEach(k => keys.took(k)); },
+  update(E, dt) {
+    fx.update(dt); flash = Math.max(0, flash - dt * 2.5); toastT = Math.max(0, toastT - dt); browCool = Math.max(0, browCool - dt);
+    if (keys.took('ArrowRight')) { fi = (fi + 1) % FILTERS.length; sfx.pass(); }
+    if (keys.took('ArrowLeft')) { fi = (fi + FILTERS.length - 1) % FILTERS.length; sfx.pass(); }
+    if (keys.took('Enter')) snap(E);
+    const down = pointer.down; if (down && !prevDown) { if (inR(BTN.prev, pointer.x, pointer.y)) { fi = (fi + FILTERS.length - 1) % FILTERS.length; sfx.pass(); } else if (inR(BTN.next, pointer.x, pointer.y)) { fi = (fi + 1) % FILTERS.length; sfx.pass(); } else if (inR(BTN.snap, pointer.x, pointer.y)) snap(E); } prevDown = down;
+    const f = E.usingCam ? E.faces[0] : null;
+    if (f) {
+      browT = f.brows > 0.6 && f.open < 0.3 ? browT + dt : 0; if (browT > 0.25 && browCool <= 0) { fi = (fi + 1) % FILTERS.length; browCool = 1; browT = 0; sfx.pass(); }
+      smileT = f.smile > 0.7 ? smileT + dt : 0; if (smileT > 1.1 && flash <= 0.1) { snap(E); smileT = -1.5; }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#2a1a55'); bg.addColorStop(1, '#0e0b24'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 1);
+    let faces = E.usingCam ? E.faces : [];
+    if (!E.usingCam && playing(E)) { const open = keys.Space ? 0.9 : 0; faces = [{x: 480, y: 280, w: 190, tilt: Math.sin(E.t * 1.3) * 0.12, open}]; c.fillStyle = '#ffd89b'; c.beginPath(); c.ellipse(480, 255, 110, 140, 0, 0, 7); c.fill(); c.fillStyle = '#3a2a1a'; for (const s of [-1, 1]) { c.beginPath(); c.arc(480 + s * 50, 250, 11, 0, 7); c.fill(); } c.fillRect(440, 330, 80, 6); }
+    if (playing(E)) {
+      faces.forEach((f, i) => {
+        const u = f.w; c.save(); c.translate(f.x, f.y - 0.04 * u); c.rotate(f.tilt || 0);
+        FILTERS[(fi + i) % FILTERS.length].draw(c, f, u, E.t, f.open); c.restore();
+      });
+      fx.draw(c, E.q);
+      if (photoReq) { photoReq = false; c.canvas.toBlob(b => { if (b) { lastBlob = b; save(b); } }); }
+      // interfaz
+      for (const [k, r] of Object.entries(BTN)) { E.panel(r.x, r.y, r.w, r.h); c.fillStyle = '#fff'; c.font = '800 30px system-ui'; c.textAlign = 'center'; c.fillText(k === 'prev' ? '◀' : k === 'next' ? '▶' : '📷', r.x + r.w / 2, r.y + 40); }
+      E.panel(W / 2 - 150, 14, 300, 52); c.textAlign = 'center'; c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(FILTERS[fi].name, W / 2, 48);
+      for (let k = 0; k < FILTERS.length; k++) { c.fillStyle = k === fi ? '#ffd43b' : '#ffffff44'; c.beginPath(); c.arc(W / 2 - (FILTERS.length - 1) * 8 + k * 16, 78, 4, 0, 7); c.fill(); }
+      if (E.usingCam && faces.length === 0) { c.fillStyle = '#000a'; c.fillRect(0, 230, W, 70); E.bigText('Colócate frente a la cámara', W / 2, 282, 34, '#f0b429'); }
+      if (E.usingCam && smileT > 0) { c.fillStyle = '#ffffff33'; c.fillRect(W / 2 - 100, 440, 200, 8); c.fillStyle = '#ffd43b'; c.fillRect(W / 2 - 100, 440, 200 * Math.min(1, smileT / 1.1), 8); E.bigText('¡Sigue sonriendo!', W / 2, 428, 20, '#ffd43b'); }
+      else if (E.usingCam && faces.length && shots === 0) E.bigText('Cejas arriba = otra máscara · Sonrisa grande = foto', W / 2, H - 76, 20, '#ffffffcc');
+      if (flash > 0) { c.fillStyle = 'rgba(255,255,255,' + flash + ')'; c.fillRect(0, 0, W, H); }
+      if (toastT > 0) E.bigText(toast, W / 2, 140, 34, '#69db7c');
+    }
+  },
+  onKey() {},
+});
+window.__filtros = () => ({fi, shots, n: FILTERS.length, hasBlob: !!lastBlob});
+</script>
+</body>
+</html>

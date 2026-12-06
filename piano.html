@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Piano en el aire</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const NOTES = ['Do', 'Re', 'Mi', 'Fa', 'Sol', 'La', 'Si', 'Do'], FREQ = [261.63, 293.66, 329.63, 349.23, 392, 440, 493.88, 523.25];
+const KEYC = ['KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK'];
+const KX = 60, KW = 105, KT = 296, KH = 234;
+const SONGS = [
+  {name: 'Oda a la alegría', n: [2, 2, 3, 4, 4, 3, 2, 1, 0, 0, 1, 2, 2, 1, 1]},
+  {name: 'Estrellita', n: [0, 0, 4, 4, 5, 5, 4, 3, 3, 2, 2, 1, 1, 0]},
+  {name: 'Martinillo', n: [0, 1, 2, 0, 0, 1, 2, 0, 2, 3, 4, 2, 3, 4, 4, 5, 4, 3, 2, 0, 4, 5, 4, 3, 2, 0, 0, 4, 0]},
+];
+let ac = null, score = 0, combo = 0, bestCombo = 0, si = 0, pos = 0, prev = Array(8).fill(false), glow = Array(8).fill(0), lastOk = 0, doneT = 0, pops = [], pointer = null, played = 0, tipsNow = [];
+function tone(k) {
+  if (!document.getElementById('sfxOn').checked) return;
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume();
+    const t = ac.currentTime, f = FREQ[k], g = ac.createGain(); g.connect(ac.destination);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.32, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + 1.1);
+    for (const [m, v, ty] of [[1, 1, 'triangle'], [2, 0.35, 'sine'], [3, 0.12, 'sine']]) {
+      const o = ac.createOscillator(), gg = ac.createGain(); o.type = ty; o.frequency.value = f * m; gg.gain.value = v; o.connect(gg); gg.connect(g); o.start(t); o.stop(t + 1.15);
+    }
+  } catch (e) {}
+}
+function press(E, k) {
+  tone(k); glow[k] = 1; played++;
+  const song = SONGS[si].n, x = KX + k * KW + KW / 2;
+  if (doneT > 0) return;
+  if (k === song[pos]) {
+    const now = performance.now() / 1000, fast = pos > 0 && now - lastOk < 2.2; lastOk = now;
+    combo++; bestCombo = Math.max(bestCombo, combo); const p = 100 + (fast ? 50 : 0) + Math.min(combo, 10) * 10; score += p; pos++;
+    fx.ring(x, KT, 70, '#ffd43b'); fx.sparks(x, KT, 10, '#ffe066', 260); pops.push({x, y: KT - 30, t: 0.8, txt: '+' + p});
+    if (pos >= song.length) { score += 300; doneT = 2.6; sfx.clear(); pops.push({x: 480, y: 160, t: 1.8, txt: '¡Canción completa! +300'}); }
+  } else { combo = 0; }
+}
+const E = createEngine({
+  title: 'Piano en el aire', mode: 'hands', hands: 2,
+  desc: 'Toca el piano <b>con los dedos en el aire</b>: baja un dedo sobre una tecla y suena. Sigue la <b>tecla iluminada</b> para tocar canciones (Oda a la alegría, Estrellita y Martinillo) y gana puntos; si prefieres, toca libre, siempre suena.<br>Usa las dos manos y deja los dedos separados.<br>Sin cámara: teclas <b>A S D F G H J K</b>, o el ratón/dedo sobre las teclas.',
+  music: null, hidePreview: true, maxPlayers: 1, kbMax: 1, touchOk: true, kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (toca las teclas)' : 'Teclado (A–K) o ratón',
+  hint: 'Baja los dedos sobre las teclas del piano',
+  start(E) { score = 0; combo = 0; bestCombo = 0; si = 0; pos = 0; doneT = 0; pops = []; played = 0; glow = Array(8).fill(0); prev = Array(8).fill(false); fx.clear(); if (!pointer) pointer = makePointer(E); KEYC.forEach(k => keys.took(k)); },
+  update(E, dt) {
+    fx.update(dt); glow = glow.map(g => Math.max(0, g - dt * 3)); pops.forEach(p => { p.t -= dt; p.y -= 34 * dt; }); pops = pops.filter(p => p.t > 0);
+    if (doneT > 0) { doneT -= dt; if (doneT <= 0) { si++; pos = 0; if (si >= SONGS.length) { E.over(); sfx.clear(); } } }
+    // ¿qué teclas están pulsadas ahora?
+    const pts = [];
+    tipsNow = [];
+    if (E.usingCam) for (const h of E.hands) for (const t of (h.tip || [])) { pts.push(t); tipsNow.push(t); }
+    if (pointer && pointer.down) pts.push({x: pointer.x, y: pointer.y});
+    const now = Array(8).fill(false);
+    for (const p of pts) if (p.y >= KT && p.x >= KX && p.x < KX + 8 * KW) now[Math.floor((p.x - KX) / KW)] = true;
+    KEYC.forEach((code, k) => { if (keys[code]) now[k] = true; });
+    now.forEach((d, k) => { if (d && !prev[k]) press(E, k); });
+    prev = now;
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#1d1340'); bg.addColorStop(1, '#0b0a1e'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 0.35);
+    if (playing(E)) {
+      const song = SONGS[si] ? SONGS[si].n : [], next = doneT > 0 ? -1 : song[pos];
+      // teclas
+      for (let k = 0; k < 8; k++) {
+        const x = KX + k * KW, isNext = k === next, g = glow[k], dn = prev[k];
+        const gr = c.createLinearGradient(0, KT, 0, KT + KH); gr.addColorStop(0, dn ? '#ffe9a8' : '#ffffff'); gr.addColorStop(1, dn ? '#ffd27a' : '#cfd6e6'); c.fillStyle = gr;
+        c.beginPath(); c.roundRect(x + 2, KT + (dn ? 6 : 0), KW - 4, KH - (dn ? 6 : 0), [0, 0, 12, 12]); c.fill();
+        if (isNext) { c.fillStyle = 'rgba(255,212,59,' + (0.35 + 0.25 * Math.sin(E.t * 8)) + ')'; c.beginPath(); c.roundRect(x + 2, KT, KW - 4, KH, [0, 0, 12, 12]); c.fill(); c.strokeStyle = '#ffd43b'; c.lineWidth = 5; c.stroke(); }
+        if (g > 0) { c.fillStyle = 'rgba(105,219,124,' + g * 0.5 + ')'; c.fillRect(x + 2, KT, KW - 4, KH); }
+        c.fillStyle = '#10131f'; c.font = '800 22px system-ui'; c.textAlign = 'center'; c.fillText(NOTES[k], x + KW / 2, KT + KH - 40);
+        c.font = '600 13px system-ui'; c.fillStyle = '#64748b'; c.fillText(['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'][k], x + KW / 2, KT + KH - 16);
+      }
+      // canción: flecha sobre la tecla que toca y barra de progreso
+      if (next >= 0) { const x = KX + next * KW + KW / 2, y = KT - 34 + Math.sin(E.t * 7) * 6; c.fillStyle = '#ffd43b'; c.beginPath(); c.moveTo(x - 16, y - 16); c.lineTo(x + 16, y - 16); c.lineTo(x, y + 6); c.closePath(); c.fill(); }
+      E.panel(W / 2 - 280, 14, 560, 62); c.textAlign = 'center'; c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText('🎹 ' + (SONGS[si] ? SONGS[si].name : ''), W / 2, 42);
+      const n = song.length; for (let i = 0; i < n; i++) { c.fillStyle = i < pos ? '#69db7c' : i === pos ? '#ffd43b' : '#ffffff33'; c.beginPath(); c.arc(W / 2 - (n - 1) * 9 + i * 18, 62, 5, 0, 7); c.fill(); }
+      E.panel(16, 14, 190, 56); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('PUNTOS' + (combo > 1 ? ' · racha x' + combo : ''), 30, 33); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(score, 30, 60);
+      E.panel(W - 206, 14, 190, 56); c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('CANCIÓN', W - 192, 33); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText((Math.min(si, SONGS.length - 1) + 1) + ' / ' + SONGS.length, W - 192, 60);
+      // dedos
+      for (const t of tipsNow) { const on = t.y >= KT; c.fillStyle = on ? '#69db7ccc' : '#ffffffaa'; c.strokeStyle = '#10131f'; c.lineWidth = 2; c.beginPath(); c.arc(t.x, t.y, 11, 0, 7); c.fill(); c.stroke(); }
+      if (E.usingCam && !E.hands.length) E.bigText('Muestra tus manos a la cámara', W / 2, 190, 34, '#f0b429');
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 26, '#ffd43b'); c.globalAlpha = 1; }
+      fx.draw(c, E.q);
+    }
+    if (E.state === 'over') E.ranking(rankRows([score], s => s + ' pts'), '¡CONCIERTO!');
+  },
+  onKey() {},
+});
+window.__piano = () => ({score, combo, si, pos, played, doneT, prev, KT, next: SONGS[si] ? SONGS[si].n[pos] : -1});
+</script>
+</body>
+</html>

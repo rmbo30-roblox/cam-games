@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cabeza al volante</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const HOR = 180, PY = 470, CX = 480;
+let px, objs, spawnT, dist, coins, lives, speed, inv, calT, neutral, energy, boosting, off, steer, shake, pointer, pops, el, nextCar;
+const lerp = (a, b, t) => a + (b - a) * t;
+const T = o => 1 - o.d;                                                // 0 lejos … 1 junto al coche
+const sy = t => HOR + (PY - HOR) * t * t, rw = y => lerp(40, 360, (y - HOR) / (PY - HOR));
+const sc = t => 0.1 + 0.9 * t * t;
+function spawn() {
+  const r = Math.random(), lane = (Math.random() * 2 - 1) * 0.85;
+  objs.push({d: 1, lane, kind: r < 0.5 ? 'cone' : r < 0.8 ? 'car' : 'coin', col: ['#4dabf7', '#69db7c', '#ffd43b', '#da77f2'][Math.floor(Math.random() * 4)], hit: false});
+}
+const E = createEngine({
+  title: 'Cabeza al volante', mode: 'face', maxPlayers: 1,
+  desc: 'Conduce <b>inclinando la cabeza</b> a un lado u otro (como un volante) o moviéndola. Esquiva conos y coches, <b>recoge monedas</b> y llega lo más lejos posible con 3 vidas.<br><b>Abre la boca</b> para activar el turbo: vas más rápido y sumas el doble mientras te dure la energía.<br>Sin cámara: <b>flechas ← →</b> y <b>Espacio</b> para el turbo, o toca la mitad izquierda/derecha de la pantalla.',
+  music: 'runner', kbMax: 1, touchOk: true, kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (toca izquierda / derecha)' : 'Teclado (← → + Espacio)',
+  hint: 'Mira al frente y luego inclina la cabeza para girar',
+  start(E) {
+    px = 0; objs = []; spawnT = 1; dist = 0; coins = 0; lives = 3; speed = 0.55; inv = 0; energy = 1; boosting = false; off = 0; steer = 0; shake = 0; pops = []; el = 0;
+    calT = E.usingCam ? 1.2 : 0; neutral = {t: 0, x: 0, n: 0, tilt: 0, cx: 480}; fx.clear(); if (!pointer) pointer = makePointer(E);
+  },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 40 * dt; }); pops = pops.filter(p => p.t > 0); shake = Math.max(0, shake - dt * 8);
+    const f = E.usingCam ? E.faces[0] : null;
+    let s = 0, wantBoost = false;
+    if (E.usingCam) {
+      if (f && calT > 0) { calT -= dt; neutral.tilt += f.tilt; neutral.x += f.x; neutral.n++; if (calT <= 0) { neutral.tilt /= neutral.n; neutral.cx = neutral.x / neutral.n; } return; }
+      if (calT > 0) return;
+      if (f) { s = clamp((f.tilt - neutral.tilt) / 0.24 * 0.8 + (f.x - neutral.cx) / f.w / 0.30 * 0.6, -1, 1); wantBoost = f.open > 0.5; }
+    } else {
+      s = (keys.ArrowLeft || keys.KeyA ? -1 : 0) + (keys.ArrowRight || keys.KeyD ? 1 : 0);
+      if (pointer.down) s = pointer.x < E.W / 2 ? -1 : 1;
+      wantBoost = !!keys.Space;
+    }
+    if (Math.abs(s) < 0.12) s = 0;
+    steer += (s - steer) * Math.min(1, dt * 10);
+    px = clamp(px + steer * 1.7 * dt, -1, 1);
+    boosting = wantBoost && energy > 0.02; energy = clamp(energy + (boosting ? -0.35 : 0.12) * dt, 0, 1);
+    el += dt; speed = Math.min(1.1, 0.55 + el * 0.011); const v = speed * (boosting ? 1.5 : 1);
+    off = (off + v * dt * 3) % 2; dist += v * dt * 60 * (boosting ? 2 : 1) / 1.5;
+    if (inv > 0) inv -= dt;
+    spawnT -= dt; if (spawnT <= 0) { spawn(); if (Math.random() < 0.3) spawn(); spawnT = Math.max(0.38, 1.1 - el * 0.012) * (0.8 + Math.random() * 0.5) / (boosting ? 1.3 : 1); }
+    for (const o of objs) {
+      o.d -= v * dt;
+      if (!o.hit && o.d < 0.14 && o.d > -0.04) {
+        const w = o.kind === 'car' ? 0.27 : o.kind === 'cone' ? 0.19 : 0.24;
+        if (Math.abs(o.lane - px) < w) {
+          if (o.kind === 'coin') { o.hit = true; coins++; sfx.coin(); fx.sparks(lerp(CX, CX + o.lane * rw(PY), 1), PY - 20, 10, '#ffd43b', 240); pops.push({x: CX + o.lane * rw(PY), y: PY - 70, t: 0.7, txt: boosting ? '+100' : '+50'}); dist += boosting ? 50 : 25; }
+          else if (inv <= 0) { o.hit = true; lives--; inv = 1.6; shake = 1; sfx.hurt(); fx.boom(CX + px * rw(PY), PY - 20, 80, E.q); if (lives <= 0) { E.over(); return; } }
+        }
+      }
+    }
+    objs = objs.filter(o => o.d > -0.1);
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    c.save(); if (shake > 0) c.translate((Math.random() - 0.5) * shake * 10, (Math.random() - 0.5) * shake * 8);
+    // cielo y montañas
+    let g = c.createLinearGradient(0, 0, 0, HOR); g.addColorStop(0, '#2a62d8'); g.addColorStop(1, '#a8dcff'); c.fillStyle = g; c.fillRect(0, 0, W, HOR + 2);
+    c.fillStyle = '#ffe9a8'; c.beginPath(); c.arc(760, 90, 38, 0, 7); c.fill();
+    c.fillStyle = '#5b7bbf'; c.beginPath(); c.moveTo(0, HOR); for (let x = 0; x <= W; x += 40) c.lineTo(x, HOR - 28 - Math.abs(Math.sin(x / 90)) * 44); c.lineTo(W, HOR); c.fill();
+    // césped y carretera (franjas que avanzan)
+    for (let i = -2; i < 14; i++) {
+      const a = Math.max(0, Math.min(1, (i + off) / 14)), b = Math.max(0, Math.min(1, (i + 1 + off) / 14));
+      const y0 = HOR + (PY + 70 - HOR) * a * a, y1 = HOR + (PY + 70 - HOR) * b * b;
+      if (y1 <= y0) continue;
+      c.fillStyle = i % 2 ? '#3f9b45' : '#48aa4e'; c.fillRect(0, y0, W, y1 - y0 + 1);
+      const r0 = lerp(40, 360, (y0 - HOR) / (PY - HOR)), r1 = lerp(40, 360, (y1 - HOR) / (PY - HOR));
+      c.fillStyle = i % 2 ? '#5c6070' : '#666b7c'; c.beginPath(); c.moveTo(CX - r0, y0); c.lineTo(CX + r0, y0); c.lineTo(CX + r1, y1 + 1); c.lineTo(CX - r1, y1 + 1); c.fill();
+      c.fillStyle = i % 2 ? '#e8e8e8' : '#d9534f'; for (const sd of [-1, 1]) { c.beginPath(); c.moveTo(CX + sd * r0, y0); c.lineTo(CX + sd * (r0 + 8 * (y0 - HOR) / (PY - HOR) + 1), y0); c.lineTo(CX + sd * (r1 + 8 * (y1 - HOR) / (PY - HOR) + 1), y1 + 1); c.lineTo(CX + sd * r1, y1 + 1); c.fill(); }
+      if (i % 2) { c.fillStyle = '#fff'; const w0 = 3 + 8 * (y0 - HOR) / (PY - HOR), w1 = 3 + 8 * (y1 - HOR) / (PY - HOR); c.beginPath(); c.moveTo(CX - w0 / 2, y0); c.lineTo(CX + w0 / 2, y0); c.lineTo(CX + w1 / 2, y1 + 1); c.lineTo(CX - w1 / 2, y1 + 1); c.fill(); }
+    }
+    if (playing(E) && objs) {
+      for (const o of objs.slice().sort((a, b) => b.d - a.d)) {
+        if (o.hit) continue;
+        const t = T(o), y = sy(Math.max(0, t)), s = sc(Math.max(0, t)), x = CX + o.lane * rw(y);
+        if (o.kind === 'cone') { c.fillStyle = '#ff8a2b'; c.beginPath(); c.moveTo(x, y - 62 * s); c.lineTo(x + 26 * s, y); c.lineTo(x - 26 * s, y); c.fill(); c.fillStyle = '#fff'; c.fillRect(x - 15 * s, y - 34 * s, 30 * s, 9 * s); c.fillStyle = '#c75b00'; c.fillRect(x - 32 * s, y - 4 * s, 64 * s, 8 * s); }
+        else if (o.kind === 'car') { carShape(c, x, y, s, o.col); }
+        else { c.fillStyle = '#ffd43b'; c.strokeStyle = '#b8860b'; c.lineWidth = 3 * s; c.beginPath(); c.ellipse(x, y - 28 * s, Math.abs(Math.cos(E.t * 5 + o.lane * 3)) * 24 * s + 3, 24 * s, 0, 0, 7); c.fill(); c.stroke(); }
+      }
+      // coche del jugador
+      const bx = CX + px * rw(PY);
+      if (!(inv > 0 && Math.floor(E.t * 14) % 2)) { if (boosting) { c.fillStyle = '#ff9f43'; c.beginPath(); c.moveTo(bx - 22, PY + 6); c.lineTo(bx, PY + 52 + Math.random() * 18); c.lineTo(bx + 22, PY + 6); c.fill(); } carShape(c, bx, PY + 4, 1.0, '#ff4d4d', steer); }
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 26, '#ffd43b'); c.globalAlpha = 1; }
+      fx.draw(c, E.q);
+      // marcador
+      E.panel(16, 12, 230, 56); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('DISTANCIA', 30, 30); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(Math.floor(dist) + ' m', 30, 58);
+      c.font = '700 14px system-ui'; c.fillStyle = '#ffd43b'; c.textAlign = 'right'; c.fillText(coins + ' monedas', 232, 58);
+      E.panel(W - 246, 12, 230, 56); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('VIDAS', W - 232, 30); c.font = '22px system-ui'; c.fillText('❤️'.repeat(Math.max(0, lives)), W - 232, 58);
+      c.fillStyle = '#ffffff22'; c.fillRect(W - 130, 44, 100, 10); c.fillStyle = boosting ? '#ff9f43' : '#69db7c'; c.fillRect(W - 130, 44, 100 * energy, 10); c.font = '600 10px system-ui'; c.fillStyle = '#cbd5e1'; c.fillText('TURBO (abre la boca)', W - 130, 40);
+      // volante
+      c.save(); c.translate(W / 2, H - 38); c.rotate(steer * 0.8); c.strokeStyle = '#ffffffaa'; c.lineWidth = 6; c.beginPath(); c.arc(0, 0, 24, 0, 7); c.stroke(); c.beginPath(); c.moveTo(-24, 0); c.lineTo(24, 0); c.moveTo(0, 0); c.lineTo(0, 24); c.stroke(); c.restore();
+      if (calT > 0) { c.fillStyle = '#000b'; c.fillRect(0, 200, W, 140); E.bigText('Mira al frente, cabeza recta…', W / 2, 262, 36, '#fff'); E.bigText(calT.toFixed(1), W / 2, 318, 40, '#69db7c'); }
+      if (E.usingCam && E.state === 'play' && !E.faces.length && calT <= 0) { c.fillStyle = '#000a'; c.fillRect(0, 230, W, 70); E.bigText('Colócate frente a la cámara', W / 2, 282, 34, '#f0b429'); }
+    }
+    c.restore();
+    if (E.state === 'over') { c.fillStyle = '#000b'; c.fillRect(0, 0, W, H); E.bigText('¡CHOQUE!', W / 2, 180, 62, '#ff6b6b'); E.bigText(Math.floor(dist) + ' m · ' + coins + ' monedas', W / 2, 270, 52, '#fff'); if (E.overT > 1.2) E.bigText(E.usingCam ? '¡Abre bien la boca para jugar otra vez!' : 'Pulsa Espacio para jugar otra vez', W / 2, H - 60, 26, '#69db7c'); }
+  },
+  onKey() {},
+});
+function carShape(c, x, y, s, col, steer = 0) {
+  c.save(); c.translate(x, y); c.scale(s, s); c.rotate((steer || 0) * 0.12);
+  c.fillStyle = '#0006'; c.beginPath(); c.ellipse(0, 4, 44, 10, 0, 0, 7); c.fill();
+  c.fillStyle = '#111'; c.fillRect(-42, -14, 14, 16); c.fillRect(28, -14, 14, 16);
+  c.fillStyle = col; c.beginPath(); c.roundRect(-40, -44, 80, 38, 8); c.fill();
+  c.fillStyle = '#0003'; c.fillRect(-40, -18, 80, 12);
+  c.fillStyle = '#bfe3ff'; c.beginPath(); c.roundRect(-28, -64, 56, 26, [10, 10, 4, 4]); c.fill();
+  c.fillStyle = col; c.beginPath(); c.roundRect(-34, -68, 68, 8, 4); c.fill();
+  c.fillStyle = '#ff2b2b'; c.fillRect(-36, -30, 12, 8); c.fillRect(24, -30, 12, 8);
+  c.restore();
+}
+window.__volante = () => ({px, steer, lives, dist, coins, calT, objs: objs && objs.map(o => ({d: o.d, lane: o.lane, kind: o.kind, hit: o.hit})), speed, energy, boosting});
+</script>
+</body>
+</html>
