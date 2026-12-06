@@ -158,11 +158,11 @@ export function createEngine(cfg) {
     if (landmarker) { try { landmarker.close(); } catch (e) {} landmarker = null; }
     wBusy = false;
   }
-  function initWorker() {
+  function initWorker(del, limit) {
     return new Promise((resolve, reject) => {
       const w = new Worker('poseworker.js?v=14'); let done = false;
       const fail = e => { if (done) return; done = true; clearTimeout(to); try { w.terminate(); } catch (x) {} reject(e); };
-      const to = setTimeout(() => fail(new Error('timeout')), 45000);
+      const to = setTimeout(() => fail(new Error('timeout')), limit || 45000);
       w.onmessage = ev => {
         const m = ev.data;
         if (m.type === 'ready' && !done) { done = true; clearTimeout(to); delegateName = m.delegate + ' (worker)'; resolve(w); }
@@ -170,7 +170,7 @@ export function createEngine(cfg) {
         else if (m.type === 'result') onWorkerResult(m);
       };
       w.onerror = () => fail(new Error('error del worker'));
-      w.postMessage({type: 'init', task: MODE, wasm: new URL('./vendor/mediapipe/wasm', location.href).href, model: modelUrl(), n: taskN(N)});
+      w.postMessage({type: 'init', task: MODE, wasm: new URL('./vendor/mediapipe/wasm', location.href).href, model: modelUrl(), n: taskN(N), delegate: del || 'GPU'});
     });
   }
   function onWorkerResult(m) {
@@ -188,9 +188,16 @@ export function createEngine(cfg) {
       camOn = true; return;
     }
     closeDetectors();
-    msg(BODY ? 'Cargando detector de pose…' : MODE === 'hands' ? 'Cargando detector de manos…' : MODE === 'seg' ? 'Cargando detector de silueta…' : 'Cargando detector de cara…');
+    const what = BODY ? 'pose' : MODE === 'hands' ? 'manos' : MODE === 'seg' ? 'silueta' : 'cara', t0 = Date.now();
+    const tick = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); msg('Cargando detector de ' + what + '… ' + s + ' s' + (s > 6 ? ' (la primera vez descarga unos MB, espera)' : '')); }, 500);
+    msg('Cargando detector de ' + what + '…');
+    try {
     if (typeof Worker !== 'undefined' && !new URLSearchParams(location.search).has('noworker')) {
-      try { worker = await initWorker(); } catch (e) { console.warn('Worker no disponible, uso hilo principal:', e); worker = null; }
+      try { worker = await initWorker('GPU', 20000); }
+      catch (e) {
+        console.warn('Worker GPU no disponible, pruebo CPU:', e);
+        try { worker = await initWorker('CPU', 40000); } catch (e2) { console.warn('Worker no disponible, uso hilo principal:', e2); worker = null; }
+      }
     }
     if (!worker) {
       const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
@@ -205,8 +212,10 @@ export function createEngine(cfg) {
       catch (e) { landmarker = await Cls.createFromOptions(fs, opts('CPU')); delegateName = 'CPU'; }
     }
     lmN = N;
+    clearInterval(tick);
     msg('Abriendo cámara…'); await openStream();
     camOn = true; msg('');
+    } finally { clearInterval(tick); }
   }
   function stopCamera() {
     if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }

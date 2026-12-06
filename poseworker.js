@@ -20,8 +20,11 @@ self.onmessage = async e => {
         return o;
       };
       let delegate = 'GPU';
-      try { lm = await CLS().createFromOptions(fs, opts('GPU')); }
-      catch (err) { lm = await CLS().createFromOptions(fs, opts('CPU')); delegate = 'CPU'; }
+      if (m.delegate === 'CPU') { lm = await CLS().createFromOptions(fs, opts('CPU')); delegate = 'CPU'; }
+      else {
+        try { lm = await CLS().createFromOptions(fs, opts('GPU')); }
+        catch (err) { lm = await CLS().createFromOptions(fs, opts('CPU')); delegate = 'CPU'; }
+      }
       let labels = [];
       if (task === 'seg') { try { labels = lm.getLabels(); const i = labels.findIndex(l => /person|selfie|foreground/i.test(l)); personIdx = i >= 0 ? i : (labels.length > 1 ? 1 : 0); } catch (err) {} }
       postMessage({type: 'ready', delegate, labels, personIdx});
