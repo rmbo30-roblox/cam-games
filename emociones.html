@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cara de emociones</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {makeQuiz} from './quiz.js?v=14';
+const EM = {
+  alegria: {emo: '😀', n: 'Alegría', f: f => f.smile > 0.45},
+  sorpresa: {emo: '😮', n: 'Sorpresa', f: f => f.open > 0.4 && f.brows > 0.3},
+  tristeza: {emo: '😢', n: 'Tristeza', f: f => f.sad > 0.35 || (f.frown > 0.25 && f.smile < 0.1 && f.brows < 0.2)},
+  enojo: {emo: '😠', n: 'Enojo', f: f => f.frown > 0.45},
+  cariño: {emo: '😘', n: 'Cariño', f: f => f.pucker > 0.45},
+  picaro: {emo: '😉', n: 'Picardía', f: f => Math.abs(f.blinkL - f.blinkR) > 0.45},
+};
+const ORDER = Object.keys(EM);
+const SC = [
+  ['alegria', 'Te regalan un helado'], ['alegria', 'Llegas a tu cumpleaños'], ['sorpresa', 'Abres una caja y salta un payaso'], ['sorpresa', 'Aparece tu familia de sorpresa'],
+  ['tristeza', 'Se te cayó el helado al suelo'], ['tristeza', 'Tu amigo se va de viaje'], ['enojo', 'Alguien rompe tu juguete'], ['enojo', 'Te quitan tu turno en la fila'],
+  ['cariño', 'Le mandas un beso a la abuela'], ['picaro', 'Le haces una broma a tu hermano'],
+];
+const shuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const rounds = () => {
+  const learn = shuf(ORDER).map(k => ({big: EM[k].n.toUpperCase(), sub: 'Pon cara de ' + EM[k].n.toLowerCase(), steps: [k]}));
+  const sit = shuf(SC).slice(0, 6).map(([k, t]) => ({big: t, sub: '¿Qué cara pondrías?', steps: [k]}));
+  return [{name: 'Emociones', items: learn}, {name: 'Situaciones', items: sit}];
+};
+const E = makeQuiz({
+  title: 'Cara de emociones', mode: 'face', bg: ['#4a1d3d', '#160812'],
+  desc: 'Aprende a reconocer y mostrar <b>emociones</b>. Primero se muestra una emoción (alegría, sorpresa, tristeza, enojo, cariño, picardía) y la imitas con tu cara; luego se cuentan <b>situaciones</b> y pones la cara que corresponde.<br>Mira a la cámara, con buena luz, y mantén la expresión un momento. Para reiniciar al final, abre la boca.<br>Sin cámara: teclas 1–6.',
+  hint: 'Mira a la cámara, de frente y con buena luz', kbLabel: 'Teclado (1-6)',
+  rounds, hold: 0.5, limit: 9,
+  check: (E, k) => E.faces[0] && EM[k].f(E.faces[0]),
+  seen: E => { const f = E.faces[0]; if (!f) return ''; const k = ORDER.find(k => EM[k].f(f)); return k ? EM[k].emo + ' ' + EM[k].n : ''; },
+  feedback: (E, k, s) => E.faces[0] ? (s ? 'Veo ' + s : 'Exagera un poco más la expresión') : 'No veo tu cara',
+  keyOf: k => 'Digit' + (ORDER.indexOf(k) + 1),
+  kbHelp: k => 'Pulsa ' + (ORDER.indexOf(k) + 1) + ' (' + EM[k].n.toLowerCase() + ')',
+  drawModel(c, E, it, k, pos, W, H) { c.textAlign = 'center'; c.font = '170px system-ui'; c.fillStyle = '#fff'; c.fillText(EM[k].emo, W / 2, 360); c.font = '700 20px system-ui'; c.fillStyle = '#ffd43b'; c.fillText(EM[k].n, W / 2, 412); },
+  overTitle: '¡CARA DE CAMPEÓN!',
+});
+</script>
+</body>
+</html>

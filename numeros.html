@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Números con los dedos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {makeQuiz} from './quiz.js?v=14';
+import {countFingers} from './handlib.js?v=14';
+const shuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const COL = [['Rojo', '#ff6b6b', 1], ['Azul', '#4dabf7', 2], ['Verde', '#69db7c', 3], ['Amarillo', '#ffd43b', 4], ['Naranja', '#ffa94d', 5]];
+const rounds = () => {
+  const cnt = shuf([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).slice(0, 6).map(n => ({big: 'Muestra ' + n, sub: n === 1 ? 'un dedo' : n + ' dedos', steps: [n], dots: [n]}));
+  const sums = Array.from({length: 5}, () => { const a = 1 + Math.floor(Math.random() * 6), b = 1 + Math.floor(Math.random() * Math.min(6, 10 - a)); return {big: a + ' + ' + b, sub: '¿Cuánto es? Muestra el resultado con los dedos', steps: [a + b], dots: [a, b]}; });
+  const col = shuf(COL).map(k => ({big: k[0].toUpperCase(), sub: 'Rojo 1 · Azul 2 · Verde 3 · Amarillo 4 · Naranja 5', steps: [k[2]], swatch: k[1]}));
+  return [{name: 'Cuenta', items: cnt}, {name: 'Sumas', items: sums}, {name: 'Colores', items: col}];
+};
+const E = makeQuiz({
+  title: 'Números con los dedos', mode: 'hands', hands: 2, bg: ['#0b3d2e', '#07140f'],
+  desc: 'Muestra con los <b>dedos</b> el número que pide el juego (usa una o las dos manos, hasta 10). Después vienen <b>sumas</b> y <b>colores</b>: cada color tiene un número y lo respondes con los dedos.<br>Pon las manos de frente, con la palma hacia la cámara, y mantén el número un momento.<br>Sin cámara: teclas 1–9 y 0 (=10).',
+  hint: 'Muestra tus manos de frente, con la palma hacia la cámara', kbLabel: 'Teclado (1-9, 0 = 10)',
+  rounds, hold: 0.7, limit: 12,
+  check: (E, n) => E.hands.reduce((a, h) => a + countFingers(h.lm), 0) === n,
+  seen: E => String(E.hands.reduce((a, h) => a + countFingers(h.lm), 0)),
+  feedback: (E, n, s) => E.hands.length ? 'Veo ' + s + (s === '1' ? ' dedo' : ' dedos') : 'Muestra tus manos',
+  keyOf: n => n === 10 ? ['Digit0', 'Numpad0'] : ['Digit' + n, 'Numpad' + n],
+  kbHelp: n => 'Pulsa la tecla ' + (n % 10),
+  drawModel(c, E, it, n, pos, W, H) {
+    if (it.swatch) { c.fillStyle = it.swatch; c.beginPath(); c.roundRect(W / 2 - 80, 200, 160, 160, 28); c.fill(); c.font = '800 70px system-ui'; c.fillStyle = '#0008'; c.textAlign = 'center'; c.fillText('= ?', W / 2, 305); return; }
+    let x = W / 2 - (it.dots.reduce((a, b) => a + b, 0) * 34 + (it.dots.length - 1) * 30) / 2 + 17;
+    it.dots.forEach((d, gi) => { for (let k = 0; k < d; k++) { c.fillStyle = gi ? '#ffa94d' : '#ff6b6b'; c.beginPath(); c.arc(x, 280, 14, 0, 7); c.fill(); c.fillStyle = '#69db7c'; c.fillRect(x - 2, 262, 4, 6); x += 34; } x += 30; });
+    c.font = '800 120px system-ui'; c.textAlign = 'center'; c.fillStyle = '#ffffff1c'; c.fillText(n, W / 2, 400);
+  },
+  overTitle: '¡BUENA CUENTA!',
+});
+</script>
+</body>
+</html>

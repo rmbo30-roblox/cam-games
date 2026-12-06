@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memoria de señas</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {makeQuiz} from './quiz.js?v=14';
+import {LET, LETTERS, classify, drawHand} from './handlib.js?v=14';
+// Cada ronda muestra una secuencia de letras (con su seña) y luego hay que repetirla de memoria.
+// La seña se muestra 1.6 s en el modelo y después se oculta; el panel sigue indicando cuántas faltan.
+let shownT = 0, lastKey = '';
+const rounds = () => {
+  const mk = n => { const q = []; while (q.length < n) { const l = LETTERS[Math.floor(Math.random() * LETTERS.length)]; if (q[q.length - 1] !== l) q.push(l); } return q; };
+  return [2, 3, 3, 4, 4, 5].map((n, i) => { const q = mk(n); return {q, i}; }).reduce((acc, r) => { acc[0].items.push({big: 'Secuencia de ' + r.q.length, sub: 'Memoriza y repite en orden', steps: r.q, id: r.q.join('') + Math.random()}); return acc; }, [{name: 'Memoria', items: []}]);
+};
+const E = makeQuiz({
+  title: 'Memoria de señas', mode: 'hands', hands: 1, bg: ['#2a1b4d', '#0c0818'],
+  desc: 'Se muestra una <b>secuencia de letras</b> con su seña. Memorízala y luego <b>repítela con las manos en el mismo orden</b>. Son 6 rondas cada vez más largas (de 2 a 5 letras).<br>Al principio de cada letra ves el modelo un instante; después tendrás que acordarte. Tiempo generoso, sin presión.<br>Letras: A B D F I L O U V W Y. Sin cámara: escribe las letras.',
+  hint: 'Muestra tu mano de frente, con la palma hacia la cámara', kbLabel: 'Teclado (escribe la letra)',
+  rounds, hold: 0.6, limit: 9,
+  check: (E, l) => E.hands.some(h => classify(h.lm) === l),
+  seen: E => { for (const h of E.hands) { const l = classify(h.lm); if (l) return l; } return ''; },
+  feedback: (E, l, s) => E.hands.length ? (s ? 'Veo la «' + s + '»' : 'No reconozco esa seña') : 'Muestra tu mano',
+  keyOf: l => 'Key' + l, kbHelp: l => 'Escribe la letra',
+  drawModel(c, E, it, l, pos, W, H) {
+    const key = it.id; if (key !== lastKey) { lastKey = key; shownT = 0; } shownT += 1 / 60;
+    const n = it.steps.length, peek = shownT < 1.2 + n * 1.1, gap = Math.min(150, 700 / n);
+    c.textAlign = 'center';
+    it.steps.forEach((s, k) => {
+      const x = W / 2 + (k - (n - 1) / 2) * gap;
+      c.font = '800 46px system-ui'; c.fillStyle = k < pos ? '#69db7c' : k === pos ? '#ffd43b' : '#ffffff55';
+      c.fillText(peek || k < pos ? s : '?', x, 225);
+      if (peek) drawHand(c, x, 350, Math.min(0.7, gap / 190), LET[s], '#ffd43b');
+    });
+    c.font = '700 15px system-ui'; c.fillStyle = '#cbd5e1';
+    c.fillText(peek ? '¡Memoriza el orden!' : 'Ahora tú: haz la seña ' + (pos + 1) + ' de ' + n, W / 2, 420);
+  },
+  overTitle: '¡BUENA MEMORIA!',
+});
+</script>
+</body>
+</html>

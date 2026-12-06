@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Señales con el cuerpo</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {makeQuiz} from './quiz.js?v=14';
+import {POSES, features, matchPose, drawFigure} from './poses.js?v=14';
+const S = [
+  {p: 'arriba', w: 'ALTO', s: 'Señal de detenerse: brazos arriba'},
+  {p: 'derecho', w: 'GIRA A LA DERECHA', s: 'Levanta tu brazo derecho'},
+  {p: 'izquierdo', w: 'GIRA A LA IZQUIERDA', s: 'Levanta tu brazo izquierdo'},
+  {p: 'agachado', w: '¡TEMBLOR! PROTÉGETE', s: 'Agáchate'},
+  {p: 'cabeza', w: 'CUIDA TU CABEZA', s: 'Cubre la cabeza con las manos'},
+  {p: 'cruz', w: 'AVIÓN: DESPEGUE', s: 'Brazos extendidos como alas'},
+];
+const shuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const pose = id => POSES.find(p => p.id === id);
+const rounds = () => {
+  const learn = shuf(S).map(x => ({big: x.w, sub: x.s, steps: [x.p]}));
+  const seq = Array.from({length: 4}, () => { const n = 2 + Math.floor(Math.random() * 2), q = []; while (q.length < n) q.push(S[Math.floor(Math.random() * S.length)]); return {big: q.map(x => x.w.split(' ')[0]).join(' → '), sub: 'Hazlas en orden', steps: q.map(x => x.p)}; });
+  return [{name: 'Señales', items: learn}, {name: 'Secuencias', items: seq}];
+};
+const E = makeQuiz({
+  title: 'Señales con el cuerpo', bg: ['#3d2a0b', '#150d04'],
+  desc: 'Aprende <b>señales con el cuerpo</b> (alto, girar, protegerse en un temblor…). Se muestra la palabra y la figura; haz la pose frente a la cámara y mantenla medio segundo. Después vienen <b>secuencias</b> de varias señales.<br>Colócate a 2–3 m para que se vean tus hombros y tus brazos.<br>Sin cámara: teclas 1–6.',
+  hint: 'Colócate a 2–3 m, de frente, que se vean hombros y brazos', kbLabel: 'Teclado (1-6)',
+  rounds, hold: 0.5, limit: 9,
+  check: (E, id) => matchPose(id, features(E, 0)),
+  feedback: (E, id) => E.T[0] && E.T[0].present ? 'Haz la pose de la figura' : 'Colócate frente a la cámara',
+  keyOf: id => 'Digit' + (POSES.findIndex(p => p.id === id) + 1),
+  kbHelp: id => 'Pulsa ' + (POSES.findIndex(p => p.id === id) + 1) + ' (' + pose(id).name.toLowerCase() + ')',
+  drawModel(c, E, it, id, pos, W, H) {
+    drawFigure(c, W / 2, 330, 62, id, '#ffd43b', 0.3);
+    c.textAlign = 'center'; c.font = '700 14px system-ui'; c.fillStyle = '#cbd5e1'; c.fillText(pose(id).name, W / 2, 425);
+  },
+  overTitle: '¡BUENAS SEÑALES!',
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gestos para comunicarse</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {makeQuiz} from './quiz.js?v=14';
+const G = [
+  {id: 'Open_Palm', emo: '✋', w: 'HOLA', s: 'Saluda con la mano abierta'},
+  {id: 'Thumb_Up', emo: '👍', w: 'BIEN / SÍ', s: 'Pulgar hacia arriba'},
+  {id: 'Thumb_Down', emo: '👎', w: 'MAL / NO', s: 'Pulgar hacia abajo'},
+  {id: 'Victory', emo: '✌️', w: 'PAZ', s: 'Dedos índice y medio en V'},
+  {id: 'ILoveYou', emo: '🤟', w: 'TE QUIERO', s: 'Pulgar, índice y meñique extendidos'},
+  {id: 'Closed_Fist', emo: '✊', w: 'FUERZA', s: 'Puño cerrado'},
+  {id: 'Pointing_Up', emo: '☝️', w: 'ATENCIÓN / UNO', s: 'Solo el índice hacia arriba'},
+];
+const byId = Object.fromEntries(G.map(g => [g.id, g]));
+const shuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const rounds = () => {
+  const learn = shuf(G).map(g => ({big: g.w, sub: g.s, steps: [g.id], show: true}));
+  const conv = [['HOLA', 'BIEN'], ['TE QUIERO', 'PAZ'], ['ATENCIÓN / UNO', 'FUERZA'], ['HOLA', 'TE QUIERO', 'BIEN / SÍ']];
+  const wid = w => G.find(g => g.w.startsWith(w) || g.w === w).id;
+  const talk = conv.map(sq => ({big: sq.join(' → '), sub: 'Haz los gestos en orden', steps: sq.map(wid)}));
+  return [{name: 'Aprende', items: learn}, {name: 'Conversa', items: talk}];
+};
+const E = makeQuiz({
+  title: 'Gestos para comunicarse', mode: 'hands', hands: 1, bg: ['#3b1a52', '#12081c'],
+  desc: 'Aprende <b>7 gestos de comunicación</b> con la mano: hola, sí, no, paz, te quiero, fuerza y atención. Primero se muestra el gesto con su significado; luego tienes que <b>encadenarlos</b> para «conversar».<br>Son gestos universales que reconoce la cámara, <b>no</b> lengua de señas completa (esa usa movimiento y expresión de la cara y cambia de un país a otro).<br>Sin cámara: teclas 1–7.',
+  hint: 'Muestra tu mano de frente, a unos 50 cm de la cámara', kbLabel: 'Teclado (1-7)',
+  rounds, hold: 0.55, limit: 8,
+  check: (E, id) => E.hands.some(h => h.gesture === id),
+  seen: E => { const h = E.hands.find(h => byId[h.gesture]); return h ? byId[h.gesture].emo + ' ' + byId[h.gesture].w : ''; },
+  feedback: (E, id, s) => E.hands.length ? (s ? 'Veo ' + s : 'Muestra el gesto más claro') : 'Muestra tu mano',
+  keyOf: id => 'Digit' + (G.findIndex(g => g.id === id) + 1),
+  kbHelp: id => 'Pulsa ' + (G.findIndex(g => g.id === id) + 1),
+  drawModel(c, E, it, id, pos, W, H) {
+    c.textAlign = 'center'; c.font = '150px system-ui'; c.fillStyle = '#fff'; c.fillText(byId[id].emo, W / 2, 330);
+    if (it.steps.length > 1) { c.font = '34px system-ui'; it.steps.forEach((s, k) => { c.globalAlpha = k === pos ? 1 : k < pos ? 0.35 : 0.6; c.fillText(byId[s].emo, W / 2 + (k - (it.steps.length - 1) / 2) * 60, 400); }); c.globalAlpha = 1; }
+  },
+  overTitle: '¡BUENA CONVERSACIÓN!',
+});
+</script>
+</body>
+</html>

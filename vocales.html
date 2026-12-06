@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Vocales con la boca</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {makeQuiz} from './quiz.js?v=14';
+// forma de la boca de cada vocal: abertura (open), labios hacia delante (pucker) y estiramiento (smile)
+const classify = f => {
+  if (f.pucker > 0.4 && f.open < 0.28) return 'U';
+  if (f.pucker > 0.3 && f.open >= 0.28) return 'O';
+  if (f.smile > 0.4 && f.open < 0.22) return 'I';
+  if (f.open > 0.5) return 'A';
+  if (f.smile > 0.25 && f.open >= 0.12) return 'E';
+  return '';
+};
+const HELP = {A: 'Boca bien abierta', E: 'Boca medio abierta y sonriente', I: 'Sonrisa ancha, dientes juntos', O: 'Labios en círculo', U: 'Labios muy juntos hacia delante'};
+const V = 'AEIOU'.split(''), WORDS = ['OSO', 'AMIGO', 'UVA', 'ELA', 'IGLU', 'OJO', 'AIRE', 'OLA'];
+const vow = w => w.replace(/[^AEIOU]/g, '').split('');
+const shuf = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const rounds = () => [
+  {name: 'Vocales', items: shuf(V).map(v => ({big: v, sub: HELP[v], steps: [v]}))},
+  {name: 'Palabras', items: shuf(WORDS).slice(0, 4).map(w => ({big: vow(w).join(''), sub: 'Vocales de «' + w + '»: dilas en orden', steps: vow(w), spell: true}))},
+];
+const E = makeQuiz({
+  title: 'Vocales con la boca', mode: 'face', bg: ['#0b2d4a', '#060f1a'],
+  desc: 'Practica la <b>forma de la boca</b> de cada vocal: A, E, I, O, U. Es útil para lectura de labios y para ejercicios de lenguaje. Primero las vocales sueltas y luego las vocales de <b>palabras</b>, en orden.<br>Exagera el movimiento de la boca y mantén cada forma medio segundo. No hace falta hablar: solo se mira la boca.<br>Sin cámara: teclas A E I O U.',
+  hint: 'Mira a la cámara, de frente y con buena luz', kbLabel: 'Teclado (A E I O U)',
+  rounds, hold: 0.45, limit: 8,
+  check: (E, v) => E.faces[0] && classify(E.faces[0]) === v,
+  seen: E => E.faces[0] ? classify(E.faces[0]) : '',
+  feedback: (E, v, s) => E.faces[0] ? (s ? 'Veo la «' + s + '»' : 'Exagera la forma de la boca') : 'No veo tu cara',
+  keyOf: v => 'Key' + v, kbHelp: v => 'Pulsa la tecla ' + v,
+  drawModel(c, E, it, v, pos, W, H) {
+    c.textAlign = 'center'; c.fillStyle = '#ffffff12'; c.beginPath(); c.arc(W / 2, 300, 100, 0, 7); c.fill();
+    const L = {A: [58, 60, 26], E: [74, 34, 14], I: [84, 14, 6], O: [32, 44, 30], U: [20, 28, 22]}[v];   // [ancho, alto, radio de la forma]
+    c.fillStyle = '#7a1730'; c.strokeStyle = '#ff8fa3'; c.lineWidth = 8; c.beginPath(); c.ellipse(W / 2, 310, L[0], L[1], 0, 0, 7); c.fill(); c.stroke();
+    c.fillStyle = '#ffffffcc'; if (v === 'I' || v === 'E') c.fillRect(W / 2 - L[0] + 10, 310 - L[1] / 2, 2 * L[0] - 20, Math.min(10, L[1] / 2));
+    c.font = '700 14px system-ui'; c.fillStyle = '#cbd5e1'; c.fillText(HELP[v], W / 2, 435);
+  },
+  overTitle: '¡BUENA PRONUNCIACIÓN!',
+});
+window.__classifyVocal = classify;
+</script>
+</body>
+</html>
