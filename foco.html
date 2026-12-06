@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ladrón y focos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const GROUND = 500, ROUND = 70;
+let score = 0, lives = 3, combo = 0, bestCombo = 0, gems = [], beams = [], pops = [], left = ROUND, spawnT = 1, alert_ = 0, inv = 0, flash = 0, got = 0, pointer = null, seenT = 0;
+const kb = {x: 480, y: GROUND, vy: 0, duck: false};
+const FIG_W = 46;
+function figCover(x, y, r) {
+  const hgt = kb.duck ? 110 : 190, top = kb.y - hgt; let n = 0, k = 0;
+  for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+    if (i * i + j * j > 5) continue; k++;
+    const px = x + i * r / 2, py = y + j * r / 2;
+    const head = Math.hypot(px - kb.x, py - (top + 24)) < 26, body = Math.abs(px - kb.x) < FIG_W / 2 && py > top + 46 && py < kb.y;
+    if (head || body) n++;
+  }
+  return n / k;
+}
+const cover = (E, x, y, r) => E.usingCam ? E.maskCover(x, y, r) : figCover(x, y, r);
+function mkBeam(k) { return {k, ph: Math.random() * 6, w: 0.36 + Math.random() * 0.2, w2: 0.9 + Math.random() * 0.4, ph2: Math.random() * 6, A: 330 + Math.random() * 90, r: 80, x: 480, y: 330}; }
+function placeBeams(t) { for (const b of beams) { const sp = 1 + Math.min(0.9, t / 70 * 0.9); b.x = 480 + b.A * Math.sin(t * b.w * sp + b.ph); b.y = 340 + 95 * Math.sin(t * b.w2 + b.ph2); b.r = 80 + (b.k === 2 ? -8 : 0); } }
+let ov = null;
+const E = createEngine({
+  title: 'Ladrón y focos', mode: 'seg', maxPlayers: 1, kbMax: 1, touchOk: true,
+  kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (arrastra para moverte)' : 'Teclado (← → ↓ y Espacio) o ratón',
+  desc: 'Eres un <b>ladrón</b>: tu silueta real entra en el museo de noche. <b>Toca las gemas</b> con las manos o el cuerpo, pero <b>no te dejes iluminar</b> por los focos: si te alumbran, la alarma sube hasta que pierdes una vida.<br>Agáchate, salta o muévete para esquivarlos. Sobrevive 70 segundos con las 3 vidas; a los 25 s entra un tercer foco.<br>Necesitas espacio para que te vea entero. Sin cámara: ← → para moverte, ↓ para agacharte, Espacio para saltar.',
+  music: null, hidePreview: true,
+  hint: 'Esquiva los focos con tu cuerpo y toca las gemas',
+  start(E) { score = 0; lives = 3; combo = 0; bestCombo = 0; gems = []; pops = []; left = ROUND; spawnT = 1; alert_ = 0; inv = 0; flash = 0; got = 0; seenT = 0; beams = [mkBeam(0), mkBeam(1)]; beams[1].ph = beams[0].ph + 3; kb.x = 480; kb.y = GROUND; kb.vy = 0; fx.clear(); if (!pointer) pointer = makePointer(E); keys.took('Space'); },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 40 * dt; }); pops = pops.filter(p => p.t > 0); inv = Math.max(0, inv - dt); flash = Math.max(0, flash - dt);
+    if (!E.usingCam) {
+      const ax = (keys.ArrowRight || keys.KeyD ? 1 : 0) - (keys.ArrowLeft || keys.KeyA ? 1 : 0);
+      if (ax) kb.x += ax * 400 * dt; else if (pointer && pointer.down) kb.x += clamp(pointer.x - kb.x, -480 * dt, 480 * dt);
+      kb.x = clamp(kb.x, 40, 920); kb.duck = !!(keys.ArrowDown || keys.KeyS);
+      if ((keys.took('Space') || keys.took('ArrowUp')) && kb.y >= GROUND) kb.vy = -640;
+      kb.vy += 1800 * dt; kb.y = Math.min(GROUND, kb.y + kb.vy * dt); if (kb.y >= GROUND) kb.vy = 0;
+    } else if (E.cover < 0.015) return;
+    const el = ROUND - left; left -= dt;
+    if (el > 25 && beams.length < 3) { beams.push(mkBeam(2)); pops.push({x: 480, y: 120, t: 1.4, txt: '¡Un foco más!', col: '#ff8787'}); sfx.bump(); }
+    placeBeams(ROUND - left);
+    // ¿te están viendo?
+    let seen = 0; if (inv <= 0) for (const b of beams) if (cover(E, b.x, b.y, b.r * 0.95) > 0.06) seen = 1;
+    seenT = seen ? seenT + dt : 0; alert_ = clamp(alert_ + (seen ? dt * 0.6 : -dt * 0.7), 0, 1);
+    if (alert_ >= 1) { lives--; alert_ = 0; inv = 1.8; flash = 0.45; combo = 0; sfx.hit && sfx.hit(); fx.ring(480, 270, 200, '#ff6b6b'); if (lives <= 0) { E.over(); return; } }
+    // gemas
+    spawnT -= dt; if (spawnT <= 0 && gems.length < 3) { gems.push({x: 80 + Math.random() * 800, y: 200 + Math.random() * 280, t: 0, life: 7}); spawnT = 2.2 + Math.random() * 1.2; }
+    for (const g of gems) { g.t += dt; if (g.t > g.life) g.dead = true; else if (cover(E, g.x, g.y, 30) > 0.1) { g.dead = true; combo++; bestCombo = Math.max(bestCombo, combo); got++; const p = 100 + Math.min(combo - 1, 8) * 25; score += p; sfx.coin(); fx.ring(g.x, g.y, 70, '#ffd43b'); fx.sparks(g.x, g.y, 14, '#ffe066', 300); pops.push({x: g.x, y: g.y - 20, t: 0.9, txt: '+' + p, col: '#ffd43b'}); } }
+    gems = gems.filter(g => !g.dead);
+    score += Math.round(dt * 5);
+    if (left <= 0) { score += lives * 300; pops.push({x: 480, y: 200, t: 2, txt: '¡Escapaste! +' + lives * 300, col: '#69db7c'}); E.over(); sfx.clear(); }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#1a1730'); bg.addColorStop(1, '#2d2347'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    for (let i = 0; i < 5; i++) { c.fillStyle = '#0003'; c.fillRect(70 + i * 190, 120, 80, 330); c.strokeStyle = '#ffffff10'; c.strokeRect(70 + i * 190, 120, 80, 330); }
+    if (playing(E) && E.state !== 'over') {
+      if (E.usingCam) { E.drawFeed(c, 0.3); E.drawMask(c, inv > 0 && Math.floor(E.t * 10) % 2 ? '#ff8787' : '#8ce99a', 0.7); }
+      else {
+        const hgt = kb.duck ? 110 : 190, top = kb.y - hgt; c.globalAlpha = inv > 0 && Math.floor(E.t * 10) % 2 ? 0.35 : 1; c.fillStyle = '#8ce99a';
+        c.beginPath(); c.arc(kb.x, top + 24, 26, 0, 7); c.fill(); c.beginPath(); c.roundRect(kb.x - FIG_W / 2, top + 50, FIG_W, hgt - 50, 14); c.fill(); c.globalAlpha = 1;
+      }
+      c.fillStyle = '#ffffff22'; c.fillRect(0, GROUND + 6, W, 4);
+      // gemas
+      for (const g of gems) { const a = g.life - g.t < 1.5 ? 0.4 + 0.6 * Math.abs(Math.sin(g.t * 10)) : 1; c.globalAlpha = a; c.save(); c.translate(g.x, g.y); c.fillStyle = '#74c0fc55'; c.beginPath(); c.arc(0, 0, 34, 0, 7); c.fill(); c.fillStyle = '#74c0fc'; c.strokeStyle = '#e7f5ff'; c.lineWidth = 3; c.beginPath(); c.moveTo(0, -22); c.lineTo(20, -6); c.lineTo(12, 18); c.lineTo(-12, 18); c.lineTo(-20, -6); c.closePath(); c.fill(); c.stroke(); c.restore(); c.globalAlpha = 1; }
+      // oscuridad con focos recortados
+      if (!ov) { ov = document.createElement('canvas'); ov.width = W; ov.height = H; }
+      const o = ov.getContext('2d'); o.globalCompositeOperation = 'source-over'; o.clearRect(0, 0, W, H); o.fillStyle = 'rgba(4,3,14,0.72)'; o.fillRect(0, 0, W, H);
+      o.globalCompositeOperation = 'destination-out';
+      for (const b of beams) { const g = o.createRadialGradient(b.x, b.y, b.r * 0.55, b.x, b.y, b.r * 1.15); g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)'); o.fillStyle = g; o.beginPath(); o.arc(b.x, b.y, b.r * 1.15, 0, 7); o.fill(); }
+      c.drawImage(ov, 0, 0);
+      for (const b of beams) { c.fillStyle = 'rgba(255,236,150,0.16)'; c.beginPath(); c.arc(b.x, b.y, b.r, 0, 7); c.fill(); c.fillStyle = 'rgba(255,236,150,0.09)'; c.beginPath(); c.moveTo(b.x - 14, 0); c.lineTo(b.x + 14, 0); c.lineTo(b.x + b.r, b.y); c.lineTo(b.x - b.r, b.y); c.closePath(); c.fill(); c.strokeStyle = 'rgba(255,236,150,0.55)'; c.lineWidth = 3; c.beginPath(); c.arc(b.x, b.y, b.r, 0, 7); c.stroke(); }
+      fx.draw(c, E.q);
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 26, p.col); c.globalAlpha = 1; }
+      if (alert_ > 0.05) { c.fillStyle = 'rgba(255,40,40,' + alert_ * 0.35 + ')'; c.fillRect(0, 0, W, H); }
+      if (flash > 0) { c.fillStyle = 'rgba(255,60,60,' + flash * 0.8 + ')'; c.fillRect(0, 0, W, H); }
+      E.panel(16, 14, 200, 56); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('BOTÍN' + (combo > 1 ? ' · racha x' + combo : ''), 30, 33); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(score, 30, 60);
+      E.panel(W - 216, 14, 200, 56); c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('VIDAS · TIEMPO ' + Math.ceil(Math.max(0, left)) + ' s', W - 202, 33); c.font = '800 24px system-ui'; c.fillStyle = '#ff6b6b'; c.fillText('♥'.repeat(Math.max(0, lives)) + '♡'.repeat(Math.max(0, 3 - lives)), W - 202, 60);
+      E.panel(W / 2 - 150, 14, 300, 40); c.fillStyle = '#ffffff22'; c.fillRect(W / 2 - 134, 38, 268, 10); c.fillStyle = alert_ > 0.6 ? '#ff6b6b' : '#ffd43b'; c.fillRect(W / 2 - 134, 38, 268 * alert_, 10); c.textAlign = 'center'; c.font = '700 12px system-ui'; c.fillStyle = '#fff'; c.fillText(alert_ > 0.05 ? '¡ALARMA!' : 'Alarma', W / 2, 33);
+      if (E.usingCam && E.cover < 0.015 && E.state === 'play') { c.fillStyle = '#000a'; c.fillRect(0, 0, W, H); E.bigText('Colócate frente a la cámara', W / 2, 250, 40, '#f0b429'); }
+    }
+    if (E.state === 'over') E.ranking(rankRows([score], s => s + ' pts · ' + got + ' gemas'), lives > 0 && left <= 0 ? '¡ESCAPASTE!' : '¡TE ATRAPARON!');
+  },
+  onKey() {},
+});
+window.__foco = () => ({score, lives, alert: alert_, left, gems: gems.length, beams: beams.map(b => [Math.round(b.x), Math.round(b.y)]), got, cover: E.cover});
+</script>
+</body>
+</html>

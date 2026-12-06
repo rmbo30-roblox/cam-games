@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carrera en el lugar</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const RACES = [{d: 80, cad: 2.1, name: 'Calentamiento'}, {d: 120, cad: 2.7, name: 'Carrera de barrio'}, {d: 160, cad: 3.3, name: 'Final'}];
+const RIV = [{n: 'Rayo', c: '#ff922b'}, {n: 'Turbo', c: '#da77f2'}, {n: 'Bolt', c: '#66d9e8'}];
+const PX = 12, STEP = 1, KEYS = [['ArrowLeft', 'ArrowRight'], ['KeyA', 'KeyD']];
+let rd = 0, st = 'count', ct = 3.4, run = [], hum = [], el = 0, resT = 0, camX = 0, place = 0, pointer = null, bestSteps = 0;
+function mk(i, human) {
+  return {i, human, n: human ? NAMES[i] : RIV[i - 2 < 0 ? 0 : i - 2].n, col: human ? COLORS[i] : RIV[Math.max(0, i - 2)].c, pos: 0, target: 0, steps: 0, hist: [], ph: 0, cad: 0, fin: -1, place: 0,
+    s: {}, lastStep: -9, warn: false, last: 0, seed: Math.random() * 10, score: 0, kcal: 0, pts: 0, steps_all: 0};
+}
+function setup(E, keep) {
+  const old = hum; run = []; hum = [];
+  for (let i = 0; i < E.N; i++) { const p = mk(i, true); if (keep && old[i]) { p.score = old[i].score; p.steps_all = old[i].steps_all; p.kcal = old[i].kcal; } run.push(p); hum.push(p); }
+  for (let k = 0; k < 4 - E.N; k++) run.push(mk(2 + k, false));
+  run.forEach((p, k) => { p.lane = k; });
+  place = 0; el = 0; st = 'count'; ct = 3.4; resT = 0; camX = 0;
+}
+function stepNow(p, t) {                       // un paso de verdad: sube un poco el objetivo y el ritmo
+  if (t - p.lastStep < 0.14) return; p.lastStep = t; p.steps++; p.hist.push(t); p.target += STEP; p.pulse = 1;
+}
+function detect(E, p, dt) {                    // devuelve true si hubo un paso
+  const t = E.usingCam ? E.T[p.i] : null, now = el;
+  if (!E.usingCam) {
+    const [a, b] = KEYS[p.i];
+    if (keys.took(a)) { if (p.last !== 1) { p.last = 1; stepNow(p, now); } } else if (keys.took(b)) { if (p.last !== 2) { p.last = 2; stepNow(p, now); } }
+    if (p.i === 0 && pointer && pointer.down) { const side = pointer.x < 480 ? 1 : 2; if (!p.ptr || p.ptr !== side) { p.ptr = side; stepNow(p, now); } } else if (p.i === 0) p.ptr = 0;
+    return;
+  }
+  if (!t || !t.present) return;
+  t.edge = false; const lm = t.lm; p.warn = true;
+  if (lm && lm[23] && lm[24] && lm[25] && lm[26] && lm[11] && lm[12]) {
+    const hy = (lm[23].y + lm[24].y) / 2, torso = Math.max(0.05, hy - (lm[11].y + lm[12].y) / 2);
+    for (const [k, kn, hp] of [['r', lm[26], lm[24]], ['l', lm[25], lm[23]]]) {
+      if (kn.visibility < 0.35 || hp.visibility < 0.35) continue; p.warn = false;
+      const r = (kn.y - hy) / torso;
+      if (r < 0.55 && !p.s[k]) { p.s[k] = true; stepNow(p, now); } else if (r > 0.8) p.s[k] = false;
+    }
+  }
+}
+function drawRunner(c, x, y, s, col, ph, moving, name, me) {
+  const sw = moving ? Math.sin(ph) : 0, sw2 = moving ? Math.sin(ph + Math.PI) : 0, bob = moving ? Math.abs(Math.sin(ph)) * 4 * s : 0;
+  c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 5 * s; c.lineCap = 'round'; c.lineJoin = 'round';
+  const hy = y - 30 * s - bob, sy = hy - 28 * s;
+  c.beginPath(); c.moveTo(x, hy); c.lineTo(x + 4 * s, sy); c.stroke();                      // tronco inclinado
+  c.beginPath(); c.arc(x + 7 * s, sy - 10 * s, 8 * s, 0, 7); c.fill();
+  for (const k of [sw, sw2]) {                                                              // piernas
+    const kx = x + k * 14 * s, ky = hy + 14 * s - Math.max(0, k) * 8 * s, fx_ = x + k * 20 * s - 4 * s, fy = y - bob * 0.2 - Math.max(0, k) * 12 * s;
+    c.beginPath(); c.moveTo(x, hy); c.lineTo(kx, ky); c.lineTo(fx_, fy); c.stroke();
+  }
+  for (const k of [sw2, sw]) { c.beginPath(); c.moveTo(x + 4 * s, sy + 4 * s); c.lineTo(x + 4 * s + k * 12 * s, sy + 16 * s); c.lineTo(x + 4 * s + k * 18 * s + 4 * s, sy + 12 * s); c.stroke(); }
+  c.font = '700 12px system-ui'; c.textAlign = 'center'; c.fillStyle = me ? '#fff' : '#cbd5e1'; c.fillText(name, x, y - 78 * s);
+}
+function endRace(E) {
+  st = 'result'; resT = 4.2; sfx.clear();
+  for (const p of hum) { const R = RACES[rd]; const pts = [600, 350, 200, 0][(p.place || 4) - 1] + (p.fin > 0 ? Math.max(0, Math.round((R.d / 1.8 - p.fin) * 8)) : 0); p.pts = pts; p.score += pts; p.steps_all += p.steps; p.kcal += p.steps * 0.07; }
+}
+const E = createEngine({
+  title: 'Carrera en el lugar', maxPlayers: 2, kbMax: 2, touchOk: true,
+  kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (toca izquierda y derecha, alternando)' : 'Teclado (J1: ← → alternando · J2: A D)',
+  desc: '<b>Corre de verdad frente a la cámara</b>: cada rodilla que subes es un paso. Más ritmo = más velocidad. Son <b>3 carreras</b> (80, 120 y 160 m) contra 3 rivales cada vez más rápidos; con 2 jugadores corren juntos.<br>Aléjate para que se vean <b>tus rodillas</b> y tus caderas, con espacio a los lados. Gana puntos por llegar entre los primeros y por tu tiempo.<br>Sin cámara: alterna <b>← →</b> (J1) o <b>A D</b> (J2); en pantalla táctil, toca izquierda y derecha.',
+  music: 'runner', hint: 'Aléjate: que se vean tus rodillas y corre en el lugar',
+  start(E) { rd = 0; setup(E); fx.clear(); if (!pointer) pointer = makePointer(E); KEYS.flat().forEach(k => keys.took(k));  },
+  update(E, dt) {
+    fx.update(dt); const R = RACES[rd];
+    if (st === 'count') {
+      const prev = Math.ceil(ct); ct -= dt; if (Math.ceil(ct) !== prev && ct > -0.4 && Math.ceil(ct) <= 3) sfx.pass();
+      if (E.usingCam) E.T.forEach(t => { t.edge = false; }); KEYS.flat().forEach(k => keys.took(k));
+      if (ct <= 0) { st = 'run'; el = 0; sfx.star(); }
+    } else if (st === 'run') {
+      el += dt;
+      for (const p of hum) detect(E, p, dt);
+      for (const p of run) {
+        if (!p.human && p.fin < 0) { const sp = R.cad * (0.82 + 0.3 * (0.5 + 0.5 * Math.sin(el * 0.7 + p.seed)) + p.lane * 0.012); if (Math.random() < sp * dt) { p.target += STEP; p.steps++; p.hist.push(el); } }
+        p.hist = p.hist.filter(t => el - t < 1.5); p.cad = p.hist.length / 1.5;
+        if (p.fin < 0) { p.pos += (p.target - p.pos) * Math.min(1, dt * 7); p.ph += dt * (4 + p.cad * 3.6) * (p.cad > 0.2 ? 1 : 0.2); }
+        if (p.fin < 0 && p.pos >= R.d - 0.3) { p.fin = el; p.place = ++place; p.pos = R.d; if (p.human) { fx.ring(300, 330, 120, p.col); sfx.coin(); } }
+      }
+      if (hum.every(p => p.fin >= 0)) endRace(E);
+      const lead = Math.max(...hum.map(p => p.pos)); camX = clamp(lead * PX - 300, 0, R.d * PX - 380);
+    } else if (st === 'result') {
+      resT -= dt;
+      if (resT <= 0) { rd++; if (rd >= RACES.length) E.over(); else setup(E, true); }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H, R = RACES[Math.min(rd, RACES.length - 1)]; fx.begin(c);
+    const sky = c.createLinearGradient(0, 0, 0, 200); sky.addColorStop(0, '#2b6cb0'); sky.addColorStop(1, '#a5d8ff'); c.fillStyle = sky; c.fillRect(0, 0, W, 200);
+    c.fillStyle = '#7fb069'; for (let i = 0; i < 6; i++) { const x = ((i * 260 - camX * 0.3) % 1560 + 1560) % 1560 - 200; c.beginPath(); c.ellipse(x, 200, 190, 55, 0, Math.PI, 0); c.fill(); }
+    c.fillStyle = '#3b8d3b'; c.fillRect(0, 195, W, 25);
+    c.fillStyle = '#c2410c'; c.fillRect(0, 220, W, H - 220);
+    if (E.usingCam) { c.globalAlpha = 0.18; E.drawFeed(c, 1); c.globalAlpha = 1; }
+    if (playing(E) && E.state !== 'over') {
+      for (let l = 0; l <= 4; l++) { c.fillStyle = '#ffffff55'; c.fillRect(0, 232 + l * 62, W, 3); }
+      for (let m = 0; m <= R.d; m += 10) { const x = m * PX - camX + 40; if (x < -40 || x > W + 40) continue; c.fillStyle = '#ffffff44'; c.fillRect(x, 232, 3, 248); c.font = '700 13px system-ui'; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(m + ' m', x, 224); }
+      const fxp = R.d * PX - camX + 40; c.fillStyle = '#fff'; for (let k = 0; k < 16; k++) { c.fillStyle = k % 2 ? '#000' : '#fff'; c.fillRect(fxp, 232 + k * 15.5, 12, 15.5); c.fillStyle = k % 2 ? '#fff' : '#000'; c.fillRect(fxp + 12, 232 + k * 15.5, 12, 15.5); }
+      for (const p of run) {
+        const x = p.pos * PX - camX + 40, y = 232 + p.lane * 62 + 58;
+        drawRunner(c, x, y, 0.95, p.col, p.ph, p.fin < 0 && p.cad > 0.2, p.n, p.human);
+        if (p.fin >= 0) { c.font = '800 18px system-ui'; c.textAlign = 'center'; c.fillStyle = '#ffd43b'; c.fillText('#' + p.place, x, y - 96); }
+      }
+      // minimapa de carrera
+      E.panel(W / 2 - 250, 10, 500, 56); c.fillStyle = '#ffffff33'; c.fillRect(W / 2 - 220, 38, 440, 6);
+      for (const p of run) { c.fillStyle = p.col; c.beginPath(); c.arc(W / 2 - 220 + 440 * p.pos / R.d, 41, p.human ? 8 : 6, 0, 7); c.fill(); }
+      c.textAlign = 'center'; c.font = '700 14px system-ui'; c.fillStyle = '#e2e8f0'; c.fillText('Carrera ' + (rd + 1) + '/' + RACES.length + ' · ' + R.name + ' · ' + R.d + ' m', W / 2, 30);
+      hum.forEach((p, i) => {
+        const x = 16 + i * 0 + (i ? W - 216 : 0); E.panel(x, 10, 200, 64); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = p.col; c.fillText(p.n + ' · ritmo ' + (p.cad).toFixed(1) + ' pasos/s', x + 12, 30);
+        c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText(Math.round(p.pos) + ' m', x + 12, 58); c.textAlign = 'right'; c.font = '700 14px system-ui'; c.fillStyle = '#ffd43b'; c.fillText(p.score + ' pts', x + 188, 58);
+        if (p.warn && E.usingCam && st === 'run') { c.textAlign = 'left'; c.font = '700 13px system-ui'; c.fillStyle = '#ff8787'; c.fillText('No veo tus rodillas: aléjate', x + 12, 92); }
+      });
+      if (E.usingCam && E.state === 'play' && !E.T.every(t => t.present)) E.bigText('Colócate frente a la cámara', W / 2, 150, 28, '#f0b429');
+      if (st === 'count') { c.fillStyle = '#0a0d1a99'; c.fillRect(0, 0, W, H); const n = Math.ceil(ct); E.bigText(n > 3 ? '¡Prepárate!' : n > 0 ? '' + n : '¡YA!', W / 2, 270, n > 3 ? 56 : 120, '#69db7c'); E.bigText(E.usingCam ? 'Corre en el lugar subiendo las rodillas' : 'Alterna ← →  (J2: A D)', W / 2, 340, 22, '#cbd5e1'); }
+      if (st === 'result') {
+        c.fillStyle = '#0a0d1ad0'; c.fillRect(0, 0, W, H); E.bigText('Carrera ' + (rd + 1) + ' terminada', W / 2, 110, 40, '#fff');
+        hum.forEach((p, i) => E.bigText(p.n + ': puesto ' + (p.place || '-') + (p.fin > 0 ? ' · ' + p.fin.toFixed(1) + ' s' : '') + ' · +' + p.pts + ' pts', W / 2, 190 + i * 50, 28, p.col));
+        E.bigText(rd + 1 < RACES.length ? 'Siguiente: ' + RACES[rd + 1].name : 'Resultado final…', W / 2, 360, 24, '#ffd43b');
+      }
+    }
+    fx.draw(c, E.q); fx.end(c);
+    if (E.state === 'over') {
+      E.ranking(rankRows(hum.map(p => p.score), (s, i) => s + ' pts · ' + hum[i].steps_all + ' pasos'), '¡CARRERAS TERMINADAS!');
+      E.bigText(hum.map(p => p.n + ' ≈ ' + Math.round(p.kcal) + ' kcal').join(' · '), W / 2, 346 + hum.length * 24 + 40, 22, '#cbd5e1');
+    }
+  },
+  onKey() {},
+});
+window.__correr = () => ({st, rd, ct, el, place, run: run.map(p => ({n: p.n, pos: +p.pos.toFixed(1), fin: p.fin, place: p.place, steps: p.steps})), hum: hum.map(p => ({score: p.score, steps: p.steps_all, now: p.steps}))});
+</script>
+</body>
+</html>

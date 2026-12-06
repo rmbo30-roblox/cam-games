@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Carrera de caras</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+const CH = [
+  {id: 'smile', emo: '😀', name: 'Sonrisa', f: f => f.smile / 0.55},
+  {id: 'open', emo: '😮', name: 'Boca abierta', f: f => f.open / 0.5},
+  {id: 'brows', emo: '🤨', name: 'Cejas arriba', f: f => f.brows / 0.55},
+  {id: 'kiss', emo: '😘', name: 'Beso', f: f => f.pucker / 0.5},
+  {id: 'wink', emo: '😉', name: 'Guiño', f: f => Math.abs(f.blinkL - f.blinkR) / 0.45},
+  {id: 'angry', emo: '😠', name: 'Enojo', f: f => f.frown / 0.5},
+  {id: 'puff', emo: '🐡', name: 'Mejillas', f: f => f.cheek / 0.4},
+  {id: 'tongue', emo: '😛', name: 'Lengua', f: f => f.tongue / 0.45},
+];
+const NG = 12, GAP = 330, G0 = 520, FIN = G0 + NG * GAP + 160, SHOWD = 380, HOLD = 0.3, V0 = 170, VB = 300;
+let seq = [], run = [], t = 0, st = 'count', ct = 3.4, over = 0, pops = [], forced = [0, 0], order = 0;
+const emoC = {};
+const emo = s => emoC[s] || (emoC[s] = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 120; const x = cv.getContext('2d'); x.font = '92px ' + FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff'; x.fillText(s, 60, 64); return cv; })());
+function setup(E) {
+  seq = []; let prev = -1; for (let k = 0; k < NG; k++) { let g; do { g = Math.floor(Math.random() * CH.length); } while (g === prev); prev = g; seq.push(g); }
+  run = []; const n = E.N;
+  for (let i = 0; i < n; i++) run.push({i, human: true, name: n > 1 || !E.usingCam ? 'J' + (i + 1) : 'TÚ', col: COLORS[i], x: 0, g: 0, hold: 0, boost: 0, fin: -1, place: 0, v: 0, lane: i, wait: 0, tr: 0, val: 0, ph: 0});
+  if (n === 1) run.push({i: 1, human: false, name: 'Fantasma', col: '#adb5bd', x: 0, g: 0, hold: 0, boost: 0, fin: -1, place: 0, v: 0, lane: 1, wait: 0, tr: 0, val: 0, ph: 0, cpuT: 0, cpuD: 1.4});
+  t = 0; st = 'count'; ct = 3.4; over = 0; pops = []; order = 0; forced = [0, 0];
+}
+function passGate(r, E) {
+  r.g++; r.hold = 0; r.boost = 1.4; r.tr = 0; r.cpuT = 0; r.cpuD = 0.9 + Math.random() * 1.3 + r.g * 0.03;
+  if (r.human) { sfx.coin(); fx.ring(300, 180 + r.lane * 120 + 60, 70, r.col); fx.sparks(300, 180 + r.lane * 120 + 60, 10, '#ffe066', 260); }
+}
+const E = createEngine({
+  title: 'Carrera de caras', mode: 'face', maxPlayers: 2, kbMax: 2, touchOk: false, kbLabel: 'Teclado (J1: Espacio · J2: Enter)',
+  desc: 'Tu cara es el motor: corres sola, pero en cada <b>valla</b> te pide una cara (😀 😮 🤨 😘 😉 😠 🐡 😛). <b>Ponla antes de llegar</b> y saltas con impulso; si no, te quedas parada ante la valla.<br>12 vallas y gana el primero en cruzar la meta. Con <b>2 jugadores</b> compiten cara a cara (cada uno a un lado de la cámara); solo, corres contra el Fantasma.<br>Sin cámara: <b>Espacio</b> (J1) y <b>Enter</b> (J2) hacen de «lo logré».',
+  music: 'runner', hint: 'Mira a la cámara y pon la cara de cada valla',
+  start(E) { setup(E); fx.clear(); keys.took('Space'); keys.took('Enter'); },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 30 * dt; }); pops = pops.filter(p => p.t > 0);
+    if (st === 'count') { const pv = Math.ceil(ct); ct -= dt; if (Math.ceil(ct) !== pv && Math.ceil(ct) <= 3 && ct > -0.3) sfx.pass(); keys.took('Space'); keys.took('Enter'); if (ct <= 0) { st = 'run'; t = 0; sfx.star(); } return; }
+    if (st === 'over') { over += dt; return; }
+    t += dt;
+    if (keys.took('Space')) forced[0] = 0.4; if (keys.took('Enter') || keys.took('KeyF')) forced[1] = 0.4; forced = forced.map(v => Math.max(0, v - dt));
+    for (const r of run) {
+      if (r.fin >= 0) continue;
+      const gx = G0 + r.g * GAP, dist = gx - r.x, active = r.g < NG && dist < SHOWD;
+      if (active) {
+        if (r.human) {
+          const face = E.usingCam ? E.faces[r.i] : null, v = forced[r.i] > 0 ? 1 : face ? clamp(CH[seq[r.g]].f(face), 0, 1.5) : 0;
+          r.val = v; r.hold = v >= 1 ? r.hold + dt : Math.max(0, r.hold - dt * 2); if (r.hold >= HOLD) passGate(r, E);
+        } else { r.cpuT += dt; r.val = clamp(r.cpuT / r.cpuD, 0, 1); if (r.cpuT >= r.cpuD) passGate(r, E); }
+      }
+      const blocked = r.g < NG && r.x >= gx - 10;
+      const target = blocked ? 0 : (r.boost > 0 ? VB : V0); r.boost = Math.max(0, r.boost - dt);
+      r.v += (target - r.v) * Math.min(1, dt * 6); r.x = Math.min(r.x + r.v * dt, r.g < NG ? gx - 10 : FIN);
+      r.ph += dt * r.v * 0.045;
+      if (r.x >= FIN - 0.5) { r.fin = t; r.place = ++order; sfx.clear(); }
+    }
+    const humans = run.filter(r => r.human);
+    if (run.some(r => r.fin >= 0) && (humans.every(r => r.fin >= 0) || t - Math.min(...run.filter(r => r.fin >= 0).map(r => r.fin)) > 6)) { st = 'over'; over = 0; E.over(); }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#2b1f5e'); bg.addColorStop(1, '#10102a'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 0.22);
+    if (playing(E) && E.state !== 'over') {
+      const lead = Math.max(...run.map(r => r.x)), cam = clamp(lead - 300, 0, FIN - 600), lanes = run.length;
+      for (let l = 0; l < lanes; l++) { const y = 150 + l * 130; c.fillStyle = l % 2 ? '#ffffff0c' : '#ffffff14'; c.fillRect(0, y, W, 120); c.fillStyle = '#ffffff30'; c.fillRect(0, y + 118, W, 3); }
+      for (let m = 0; m < FIN; m += 100) { const x = m - cam; if (x < -10 || x > W + 10) continue; c.fillStyle = '#ffffff12'; c.fillRect(x, 150, 2, lanes * 130); }
+      for (let k = 0; k < NG; k++) {
+        const x = G0 + k * GAP - cam; if (x < -80 || x > W + 80) continue;
+        for (let l = 0; l < lanes; l++) { const y = 150 + l * 130, r = run[l], done = r.g > k, act = r.g === k && G0 + k * GAP - r.x < SHOWD; c.fillStyle = done ? '#69db7c66' : act ? '#ffd43b' : '#ffffff55'; c.fillRect(x, y + 10, 8, 100); c.fillRect(x - 24, y + 10, 56, 8); if (act) { c.drawImage(emo(CH[seq[k]].emo), x - 30, y - 38, 62, 62); } }
+      }
+      const fxp = FIN - cam; for (let l = 0; l < lanes; l++) { const y = 150 + l * 130; for (let k = 0; k < 8; k++) { c.fillStyle = k % 2 ? '#000' : '#fff'; c.fillRect(fxp, y + k * 15, 14, 15); c.fillStyle = k % 2 ? '#fff' : '#000'; c.fillRect(fxp + 14, y + k * 15, 14, 15); } }
+      for (const r of run) {
+        const x = r.x - cam, y = 150 + r.lane * 130 + 112, sw = r.v > 20 ? Math.sin(r.ph) : 0, jump = r.boost > 0 ? Math.sin(Math.min(1, (1.4 - r.boost) / 0.5) * Math.PI) * 26 : 0;
+        c.strokeStyle = r.col; c.lineWidth = 6; c.lineCap = 'round'; const hy = y - 44 - jump;
+        c.beginPath(); c.moveTo(x, hy); c.lineTo(x, hy - 26); c.stroke();
+        c.beginPath(); c.moveTo(x, hy); c.lineTo(x + sw * 16, y - jump * 0.3); c.moveTo(x, hy); c.lineTo(x - sw * 16, y - jump * 0.3); c.stroke();
+        c.beginPath(); c.moveTo(x, hy - 20); c.lineTo(x + 18 * sw, hy - 6); c.moveTo(x, hy - 20); c.lineTo(x - 18 * sw, hy - 6); c.stroke();
+        const face = r.human && E.usingCam ? E.faces[r.i] : null, e = r.human ? (r.val >= 1 ? CH[seq[Math.min(r.g, NG - 1)]].emo : face && face.smile > 0.4 ? '😀' : face && face.open > 0.4 ? '😮' : '🙂') : '👻';
+        c.drawImage(emo(e), x - 22, hy - 72, 44, 44);
+        c.font = '700 12px system-ui'; c.textAlign = 'center'; c.fillStyle = r.col; c.fillText(r.name, x, hy - 78);
+        if (r.fin >= 0) { c.font = '800 20px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('#' + r.place, x, hy - 96); }
+      }
+      // paneles de cara actual por jugador
+      run.filter(r => r.human).forEach((r, i) => {
+        const x = run.filter(q => q.human).length === 1 ? W / 2 - 150 : (i === 0 ? 24 : W - 324), y = H - 78, g = r.g < NG ? CH[seq[r.g]] : null, v = clamp(r.val, 0, 1);
+        E.panel(x, y, 300, 62); c.fillStyle = '#ffffff22'; c.fillRect(x + 14, y + 36, 272, 12); c.fillStyle = v >= 1 ? '#69db7c' : r.col; c.fillRect(x + 14, y + 36, 272 * v, 12);
+        c.textAlign = 'left'; c.font = '700 13px system-ui'; c.fillStyle = r.col; c.fillText(r.name + ' · valla ' + Math.min(r.g + 1, NG) + '/' + NG, x + 14, y + 24); c.textAlign = 'right'; c.fillStyle = '#fff'; c.fillText(E.usingCam && !E.faces[r.i] ? 'No te veo' : g ? g.name : '¡Meta!', x + 286, y + 24);
+      });
+      // minimapa
+      E.panel(W / 2 - 250, 8, 500, 46); c.fillStyle = '#ffffff33'; c.fillRect(W / 2 - 220, 32, 440, 6); for (const r of run) { c.fillStyle = r.col; c.beginPath(); c.arc(W / 2 - 220 + 440 * r.x / FIN, 35, 8, 0, 7); c.fill(); }
+      c.textAlign = 'center'; c.font = '700 13px system-ui'; c.fillStyle = '#e2e8f0'; c.fillText('Carrera de caras · ' + NG + ' vallas', W / 2, 26);
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 28, p.col); c.globalAlpha = 1; }
+      if (st === 'count') { c.fillStyle = '#0a0d1a99'; c.fillRect(0, 0, W, H); const n = Math.ceil(ct); E.bigText(n > 3 ? '¡Prepárate!' : n > 0 ? '' + n : '¡YA!', W / 2, 270, n > 3 ? 56 : 120, '#69db7c'); E.bigText('Pon la cara que pida cada valla', W / 2, 340, 22, '#cbd5e1'); }
+      fx.draw(c, E.q);
+    }
+    if (E.state === 'over') {
+      const hs = run.filter(r => r.human), sc = hs.map(r => Math.max(0, Math.round(3000 - (r.fin >= 0 ? r.fin : 120) * 40)) + (r.place === 1 ? 500 : 0));
+      E.ranking(rankRows(sc, (s, i) => s + ' pts · ' + (hs[i].fin >= 0 ? hs[i].fin.toFixed(1) + ' s' : 'sin meta') + (hs[i].place === 1 ? ' · 🥇' : '')), hs.length === 1 ? (hs[0].place === 1 ? '¡GANASTE!' : '¡TE GANÓ EL FANTASMA!') : '¡META!');
+    }
+  },
+  onKey() {},
+});
+window.__carcaras = () => ({st, t, ct, seq, run: run.map(r => ({n: r.name, x: Math.round(r.x), g: r.g, fin: r.fin, place: r.place, val: +r.val.toFixed(2)}))});
+</script>
+</body>
+</html>

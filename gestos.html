@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Karaoke de gestos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+const G = [
+  {id: 'Closed_Fist', emo: '✊️', name: 'Puño', col: '#ff8787', f: 261.63},
+  {id: 'Open_Palm', emo: '✋️', name: 'Mano abierta', col: '#ffd43b', f: 293.66},
+  {id: 'Victory', emo: '✌️', name: 'Victoria', col: '#69db7c', f: 329.63},
+  {id: 'Pointing_Up', emo: '☝️', name: 'Índice', col: '#66d9e8', f: 392},
+  {id: 'Thumb_Up', emo: '👍️', name: 'Pulgar', col: '#da77f2', f: 440},
+];
+const KC = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5'];
+const SONGS = [
+  {name: 'Estrellita', bpm: 84, seed: 3, text: 'Estrellita dónde estás me pregunto qué serás en el cielo y en el mar un diamante de verdad'},
+  {name: 'Arroz con leche', bpm: 100, seed: 7, text: 'Arroz con leche me quiero casar con una señorita de la capital que sepa coser que sepa bordar que sepa abrir la puerta para ir a jugar'},
+  {name: 'Debajo de un botón', bpm: 120, seed: 11, text: 'Debajo de un botón ton ton que encontró Martín tin tin había un ratón ton ton ay qué chiquitín tin tin'},
+];
+const LEAD = 2.2, HX = 170, WIN = 0.3, PERF = 0.11, COUNT = 3.2, FONTN = 'system-ui';
+let song = 0, notes = [], now = -COUNT, score = 0, combo = 0, best = 0, hits = 0, perfect = 0, miss = 0, pops = [], lastBeat = -1, forced = -1, forcedT = 0, ac = null, pointer = null, doneT = 0, cur = '', curG = -1;
+const emoC = {};
+const emo = s => emoC[s] || (emoC[s] = (() => { const cv = document.createElement('canvas'); cv.width = cv.height = 120; const x = cv.getContext('2d'); x.font = '92px ' + FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff'; x.fillText(s, 60, 64); return cv; })());
+function build(i) {
+  const s = SONGS[i], words = s.text.split(' '), spb = 60 / s.bpm; let seed = s.seed, last = -1;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  notes = words.map((w, k) => { let g; do { g = Math.floor(rnd() * G.length); } while (g === last); last = g; return {t: k * spb, g, w, hit: false, miss: false, res: ''}; });
+}
+function tone(g) {
+  if (!document.getElementById('sfxOn').checked) return;
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume();
+    const t = ac.currentTime, gn = ac.createGain(); gn.connect(ac.destination);
+    gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(0.28, t + 0.02); gn.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+    for (const [m, v, ty] of [[1, 1, 'triangle'], [2, 0.3, 'sine']]) { const o = ac.createOscillator(), gg = ac.createGain(); o.type = ty; o.frequency.value = G[g].f * m; gg.gain.value = v; o.connect(gg); gg.connect(gn); o.start(t); o.stop(t + 0.75); }
+  } catch (e) {}
+}
+function tick() {
+  if (!document.getElementById('sfxOn').checked) return;
+  try {
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume();
+    const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 1500; g.gain.setValueAtTime(0.1, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05); o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + 0.06);
+  } catch (e) {}
+}
+function judge(E, n, d) {
+  n.hit = true; const p = d < PERF; n.res = p ? 'perfect' : 'good'; hits++; if (p) perfect++; combo++; best = Math.max(best, combo);
+  const pts = Math.round((p ? 100 : 60) * (1 + Math.min(combo - 1, 10) * 0.1)); score += pts; tone(n.g);
+  const x = HX; fx.ring(x, 230, p ? 90 : 60, G[n.g].col); fx.sparks(x, 230, p ? 16 : 8, G[n.g].col, 300);
+  pops.push({x: HX + 40, y: 160, t: 0.8, txt: (p ? '¡Perfecto! ' : 'Bien ') + '+' + pts, col: p ? '#ffd43b' : '#cbd5e1'});
+}
+const E = createEngine({
+  title: 'Karaoke de gestos', mode: 'hands', hands: 2, maxPlayers: 1, kbMax: 1, touchOk: true,
+  kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (botones de abajo)' : 'Teclado (1–5) o ratón',
+  desc: 'Canta con las manos: la letra de una canción avanza palabra por palabra y cada palabra trae un <b>gesto</b> (✊ ✋ ✌ ☝ 👍). Cuando llegue al círculo, <b>haz ese gesto con la cámara</b>: suena la nota y sumas puntos. Más precisión = más puntos, y las <b>rachas</b> multiplican.<br>3 canciones: Estrellita, Arroz con leche y Debajo de un botón.<br>Sin cámara: teclas <b>1 2 3 4 5</b> (o toca los botones de abajo).',
+  music: null, hidePreview: true,
+  hint: 'Haz el gesto que llega al círculo, a tiempo con la letra',
+  start(E) { song = 0; begin(E); pops = []; score = 0; combo = 0; best = 0; hits = 0; perfect = 0; miss = 0; fx.clear(); if (!pointer) pointer = makePointer(E); KC.forEach(k => keys.took(k)); },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 34 * dt; }); pops = pops.filter(p => p.t > 0);
+    const prevNow = now; now += dt; forcedT = Math.max(0, forcedT - dt); if (!forcedT) forced = -1;
+    KC.forEach((k, i) => { if (keys.took(k)) { forced = i; forcedT = 0.22; } });
+    if (pointer && pointer.down && pointer.y > 450 && !pointer.used) { const i = Math.floor(pointer.x / (E.W / 5)); if (i >= 0 && i < 5) { forced = i; forcedT = 0.22; } pointer.used = true; } else if (pointer && !pointer.down) pointer.used = false;
+    const spb = 60 / SONGS[song].bpm, b = Math.floor(now / spb); if (now >= 0 && b !== lastBeat) { lastBeat = b; tick(); }
+    // gesto actual
+    let g = -1;
+    if (forced >= 0) g = forced; else if (E.usingCam) for (const h of E.hands) { const k = G.findIndex(x => x.id === h.gesture); if (k >= 0) { g = k; break; } }
+    curG = g;
+    for (const n of notes) {
+      if (n.hit || n.miss) continue;
+      const d = Math.abs(now - n.t);
+      if (g === n.g && d < WIN) judge(E, n, d);
+      else if (now > n.t + WIN) { n.miss = true; miss++; combo = 0; pops.push({x: HX + 40, y: 160, t: 0.7, txt: 'Fallo', col: '#ff8787'}); }
+    }
+    const lastN = notes[notes.length - 1];
+    if (now > lastN.t + WIN + 1.2) {
+      if (song + 1 < SONGS.length) { doneT = 0; song++; begin(E); } else { E.over(); sfx.clear(); }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#2a1458'); bg.addColorStop(1, '#0d0a24'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) { E.drawFeed(c, 0.3); }
+    if (playing(E) && E.state !== 'over') {
+      // pista
+      c.fillStyle = '#ffffff10'; c.fillRect(0, 175, W, 110); c.strokeStyle = '#ffffff22'; c.lineWidth = 2; c.strokeRect(-4, 175, W + 8, 110);
+      const spb = 60 / SONGS[song].bpm;
+      for (const n of notes) {
+        const x = HX + (n.t - now) / LEAD * (W - HX - 20); if (x < -60 || x > W + 60) continue;
+        const gg = G[n.g]; c.globalAlpha = n.miss ? 0.25 : n.hit ? 0.0 : 1;
+        if (n.hit) { c.globalAlpha = 1; }
+        if (!n.hit) { c.fillStyle = gg.col + '55'; c.beginPath(); c.arc(x, 230, 44, 0, 7); c.fill(); c.strokeStyle = gg.col; c.lineWidth = 4; c.stroke(); c.drawImage(emo(gg.emo), x - 36, 230 - 36, 72, 72); }
+        c.globalAlpha = 1;
+      }
+      // círculo de golpeo
+      const gc = curG >= 0 ? G[curG].col : '#ffffff'; c.strokeStyle = gc; c.lineWidth = 6; c.beginPath(); c.arc(HX, 230, 54, 0, 7); c.stroke(); c.fillStyle = '#ffffff12'; c.beginPath(); c.arc(HX, 230, 54, 0, 7); c.fill();
+      if (curG >= 0) { c.drawImage(emo(G[curG].emo), 42, 262, 56, 56); }
+      // letra
+      const words = notes.map(n => n.w), per = 6, cursor = notes.findIndex(n => !n.hit && !n.miss), ci = cursor < 0 ? notes.length - 1 : cursor, rowStart = Math.floor(ci / per) * per;
+      c.textAlign = 'center'; c.font = '800 34px ' + FONTN; let x0 = 0; const slice = notes.slice(rowStart, rowStart + per), wd = slice.map(n => c.measureText(n.w + ' ').width), tot = wd.reduce((a, b) => a + b, 0); x0 = W / 2 - tot / 2; c.textAlign = 'left';
+      slice.forEach((n, k) => { c.fillStyle = n.hit ? '#69db7c' : n.miss ? '#ff8787' : (rowStart + k === ci ? '#ffd43b' : '#ffffffaa'); c.fillText(n.w, x0, 360); x0 += wd[k]; });
+      E.panel(W / 2 - 250, 10, 500, 50); c.textAlign = 'center'; c.font = '800 20px ' + FONTN; c.fillStyle = '#fff'; c.fillText('🎤 ' + SONGS[song].name + ' · ' + (song + 1) + '/' + SONGS.length, W / 2, 41);
+      const pr = clamp(now / (notes[notes.length - 1].t + 1), 0, 1); c.fillStyle = '#ffffff22'; c.fillRect(W / 2 - 230, 54, 460, 4); c.fillStyle = '#69db7c'; c.fillRect(W / 2 - 230, 54, 460 * pr, 4);
+      E.panel(16, 10, 190, 56); c.textAlign = 'left'; c.font = '700 12px ' + FONTN; c.fillStyle = '#ffd43b'; c.fillText('PUNTOS' + (combo > 1 ? ' · racha x' + combo : ''), 30, 30); c.font = '800 26px ' + FONTN; c.fillStyle = '#fff'; c.fillText(score, 30, 58);
+      const acc = hits + miss ? Math.round(100 * hits / (hits + miss)) : 100; E.panel(W - 206, 10, 190, 56); c.font = '700 12px ' + FONTN; c.fillStyle = '#ffd43b'; c.fillText('PRECISIÓN', W - 192, 30); c.font = '800 26px ' + FONTN; c.fillStyle = '#fff'; c.fillText(acc + '%', W - 192, 58);
+      // botones
+      for (let i = 0; i < 5; i++) { const bx = i * (W / 5) + 8, bw = W / 5 - 16, on = curG === i; c.fillStyle = on ? G[i].col + 'aa' : '#ffffff14'; c.beginPath(); c.roundRect(bx, 452, bw, 76, 14); c.fill(); c.strokeStyle = G[i].col; c.lineWidth = on ? 4 : 2; c.stroke(); c.drawImage(emo(G[i].emo), bx + 10, 462, 54, 54); c.textAlign = 'left'; c.font = '700 15px ' + FONTN; c.fillStyle = '#fff'; c.fillText(G[i].name, bx + 70, 488); c.font = '600 12px ' + FONTN; c.fillStyle = '#cbd5e1'; c.fillText('tecla ' + (i + 1), bx + 70, 508); }
+      if (E.usingCam && !E.hands.length && now > 0) E.bigText('Muestra tu mano a la cámara', W / 2, 420, 24, '#f0b429');
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x + 80, p.y, 24, p.col); c.globalAlpha = 1; }
+      if (now < 0) { c.fillStyle = '#0a0d1a88'; c.fillRect(0, 0, W, 175); E.bigText(Math.ceil(-now) + '', W / 2, 110, 90, '#69db7c'); }
+      fx.draw(c, E.q);
+    }
+    if (E.state === 'over') E.ranking(rankRows([score], s => s + ' pts · ' + Math.round(100 * hits / Math.max(1, hits + miss)) + '% · ' + perfect + ' perfectos'), '¡CONCIERTO!');
+  },
+  onKey() {},
+});
+function begin(E) { build(song); now = -COUNT; lastBeat = -1; forced = -1; forcedT = 0; }
+window.__gestos = () => ({song, now, score, combo, hits, miss, perfect, n: notes.length, next: notes.find(n => !n.hit && !n.miss), curG});
+</script>
+</body>
+</html>

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alfabeto con las manos</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+// cada letra: dedos extendidos [pulgar, índice, medio, anular, meñique] + detalles (sp = separar índice y medio, pn = pulgar toca el índice)
+const LET = {
+  A: {f: [1, 0, 0, 0, 0]}, B: {f: [0, 1, 1, 1, 1]}, D: {f: [0, 1, 0, 0, 0]}, F: {f: [0, 0, 1, 1, 1], pn: 1},
+  I: {f: [0, 0, 0, 0, 1]}, L: {f: [1, 1, 0, 0, 0]}, O: {f: [0, 0, 0, 0, 0], pn: 1}, U: {f: [0, 1, 1, 0, 0], sp: 0},
+  V: {f: [0, 1, 1, 0, 0], sp: 1}, W: {f: [0, 1, 1, 1, 0], sp: 1}, Y: {f: [1, 0, 0, 0, 1]},
+};
+const LETTERS = Object.keys(LET);
+const WORDS = ['VIDA', 'BOLA', 'DADO', 'ALA', 'LOBO', 'AYUDA', 'BUDA', 'OLA', 'VIVA', 'LADO'];
+const HOLD = 0.7, LIM_L = 14, LIM_W = 16, NL = 8, NW = 4;
+let rounds = [], ri = 0, idx = 0, hold = 0, tm = 0, score = 0, streak = 0, best = 0, ok = 0, skipped = 0, cur = null, seen = '', pops = [], flash = 0, done = 0;
+const d2 = (a, b) => Math.hypot((a.x - b.x) * 16, (a.y - b.y) * 9);
+function classify(lm) {                       // devuelve la letra que forma la mano, o ''
+  const w = lm[0], palm = Math.max(0.2, d2(lm[0], lm[9]));
+  const ext = i => d2(w, lm[i * 4 + 4]) > d2(w, lm[i * 4 + 2]) * 1.08;   // i = 1..4 (índice..meñique): punta vs articulación
+  const f = [d2(lm[4], lm[5]) / palm > 0.62 ? 1 : 0, ext(1) ? 1 : 0, ext(2) ? 1 : 0, ext(3) ? 1 : 0, ext(4) ? 1 : 0];
+  const pn = d2(lm[4], lm[8]) / palm < 0.32, sp = d2(lm[8], lm[12]) / palm > 0.42;
+  if (pn) { if (f[2] && f[3] && f[4]) return 'F'; if (!f[2] && !f[3] && !f[4]) return 'O'; }
+  const key = f.join('');
+  for (const k of LETTERS) { const L = LET[k]; if (L.pn) continue; if (L.f.join('') === key && (!('sp' in L) || (!!L.sp === sp))) return k; }
+  return '';
+}
+function mkRounds() {
+  const pick = (a, n) => { const b = a.slice(), o = []; while (o.length < n && b.length) o.push(b.splice(Math.floor(Math.random() * b.length), 1)[0]); return o; };
+  rounds = [{name: 'Letras', items: pick(LETTERS, NL).map(l => ({word: l, letters: [l]}))}, {name: 'Palabras', items: pick(WORDS, NW).map(w => ({word: w, letters: w.split('')}))}];
+}
+function drawHand(c, cx, cy, s, L, col) {
+  const [t, i, m, r, p] = L.f, xs = [-30, -10, 10, 30], up = [i, m, r, p];
+  c.save(); c.translate(cx, cy); c.scale(s, s); c.lineCap = 'round'; c.lineJoin = 'round';
+  c.fillStyle = '#ffffff18'; c.strokeStyle = col; c.lineWidth = 5; c.beginPath(); c.roundRect(-42, -10, 84, 92, 18); c.fill(); c.stroke();
+  c.lineWidth = 11;
+  up.forEach((u, k) => {
+    let dx = 0; if (L.sp && k < 3 && (k === 0 || k === 1 || (k === 2 && m && r))) dx = (k - (L.f[3] ? 1 : 0.5)) * 14;
+    if (u) { c.beginPath(); c.moveTo(xs[k], -10); c.lineTo(xs[k] + dx, -92); c.stroke(); }
+    else { c.beginPath(); c.moveTo(xs[k], -6); c.lineTo(xs[k], 22); c.stroke(); }
+  });
+  c.lineWidth = 11;
+  c.beginPath();
+  if (L.pn) { c.moveTo(-42, 50); c.lineTo(-30, 10); c.stroke(); c.lineWidth = 4; c.strokeStyle = '#ffd43b'; c.beginPath(); c.arc(-26, 0, 20, 0, 7); c.stroke(); }
+  else if (t) { c.moveTo(-42, 52); c.lineTo(-82, i ? 22 : 4); c.stroke(); }
+  else { c.moveTo(-42, 50); c.lineTo(-10, 40); c.stroke(); }
+  c.restore();
+}
+function nextItem(E) {
+  const R = rounds[ri]; if (!R) return;
+  cur = R.items[idx]; hold = 0; tm = 0; cur.pos = 0;
+}
+function advance(E, good) {
+  const it = cur;
+  if (good) {
+    ok++; streak++; best = Math.max(best, streak); const bonus = Math.round(clamp(1 - tm / (ri ? LIM_W : LIM_L), 0, 1) * 60); const pts = 100 + bonus + (streak > 2 ? 10 * streak : 0);
+    score += pts; sfx.coin(); fx.ring(480, 250, 120, '#69db7c'); fx.sparks(480, 250, 18, '#ffe066', 340); pops.push({x: 480, y: 120, t: 0.9, txt: '+' + pts, col: '#ffd43b'});
+  } else { skipped++; streak = 0; sfx.bump(); pops.push({x: 480, y: 120, t: 0.9, txt: 'Tiempo…', col: '#ff8787'}); }
+  hold = 0; tm = 0; flash = 0.4;
+}
+function letterOK(E, ch) { it_next(E, ch); }
+function it_next(E, ch) {
+  const it = cur, bonus = Math.round(clamp(1 - tm / (ri ? LIM_W : LIM_L), 0, 1) * 60), pts = 100 + bonus + (streak > 2 ? 10 * streak : 0);
+  score += pts; pops.push({x: 480, y: 120, t: 0.8, txt: '+' + pts, col: '#ffd43b'}); it.pos++; hold = 0; tm = 0; sfx.pass(); fx.sparks(480, 250, 8, '#69db7c', 240); flash = 0.25;
+  if (it.pos >= it.letters.length) { score += it.letters.length > 1 ? 200 : 0; if (it.letters.length > 1) { sfx.star(); pops.push({x: 480, y: 160, t: 1, txt: '¡' + it.word + '! +200', col: '#69db7c'}); } done++; goOn(E, true); }
+}
+function goOn(E, good) {
+  if (good) { ok++; streak++; best = Math.max(best, streak); }
+  idx++; if (idx >= rounds[ri].items.length) { ri++; idx = 0; if (ri >= rounds.length) { E.over(); sfx.clear(); return; } sfx.star(); }
+  nextItem(E);
+}
+const E = createEngine({
+  title: 'Alfabeto con las manos', mode: 'hands', hands: 1, maxPlayers: 1, kbMax: 1, touchOk: false,
+  kbLabel: 'Teclado (escribe la letra)',
+  desc: 'Aprende a deletrear con las manos. Se te muestra una <b>letra</b> y cómo hacerla; hazla frente a la cámara y <b>mantenla un momento</b>. Primero 8 letras sueltas y luego <b>4 palabras</b> letra por letra.<br>Son 11 letras del alfabeto manual (A B D F I L O U V W Y), con la mano de frente y la palma hacia la cámara. Las señas pueden variar un poco según el país.<br>Sin cámara: escribe la letra en el teclado.',
+  music: null, hidePreview: true,
+  hint: 'Muestra tu mano de frente, con la palma hacia la cámara',
+  start(E) { mkRounds(); ri = 0; idx = 0; score = 0; streak = 0; best = 0; ok = 0; skipped = 0; pops = []; done = 0; flash = 0; seen = ''; fx.clear(); nextItem(E); },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 34 * dt; }); pops = pops.filter(p => p.t > 0); flash = Math.max(0, flash - dt);
+    if (!cur) return;
+    tm += dt; const want = cur.letters[cur.pos]; seen = '';
+    if (E.usingCam) for (const h of E.hands) { const l = classify(h.lm); if (l) { seen = l; if (l === want) break; } }
+    for (const k of LETTERS) if (keys.took('Key' + k)) { if (!E.usingCam && k === want) { it_next(E, k); return; } }
+    if (seen === want) hold += dt; else hold = Math.max(0, hold - dt * 2);
+    if (hold >= HOLD) { it_next(E, want); return; }
+    if (tm >= (ri ? LIM_W : LIM_L) && E.usingCam) { advance(E, false); idx++; if (idx >= rounds[ri].items.length) { ri++; idx = 0; if (ri >= rounds.length) { E.over(); return; } } nextItem(E); }
+    else if (tm >= (ri ? LIM_W : LIM_L) * 3 && !E.usingCam) { advance(E, false); idx++; if (idx >= rounds[ri].items.length) { ri++; idx = 0; if (ri >= rounds.length) { E.over(); return; } } nextItem(E); }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#102a43'); bg.addColorStop(1, '#0a1020'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 0.25);
+    if (playing(E) && E.state !== 'over' && cur) {
+      const R = rounds[ri], want = cur.letters[cur.pos];
+      E.panel(W / 2 - 230, 10, 460, 50); c.textAlign = 'center'; c.font = '800 20px system-ui'; c.fillStyle = '#fff'; c.fillText('🤟 ' + R.name + ' · ' + (idx + 1) + '/' + R.items.length, W / 2, 41);
+      E.panel(16, 10, 190, 56); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('PUNTOS' + (streak > 1 ? ' · racha ' + streak : ''), 30, 30); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(score, 30, 58);
+      const lim = ri ? LIM_W : LIM_L, left = clamp(1 - tm / lim, 0, 1); E.panel(W - 206, 10, 190, 56); c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('TIEMPO', W - 192, 30); c.fillStyle = '#ffffff22'; c.fillRect(W - 192, 40, 160, 12); c.fillStyle = left < 0.25 ? '#ff6b6b' : '#69db7c'; c.fillRect(W - 192, 40, 160 * left, 12);
+      // palabra / letra
+      c.textAlign = 'center'; c.font = '800 54px system-ui'; const ls = cur.letters, tw = ls.length * 58; ls.forEach((l, k) => { c.fillStyle = k < cur.pos ? '#69db7c' : k === cur.pos ? '#ffd43b' : '#ffffff55'; c.fillText(l, W / 2 - tw / 2 + 29 + k * 58, 130); });
+      // mano modelo
+      E.panel(W / 2 - 280, 160, 250, 270); c.font = '700 13px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('Así se hace la «' + want + '»', W / 2 - 155, 184); drawHand(c, W / 2 - 150, 330, 1.35, LET[want], '#ffd43b');
+      // tu mano
+      E.panel(W / 2 + 30, 160, 250, 270); c.fillText('Tu mano', W / 2 + 155, 184);
+      const ok2 = seen === want; c.font = '800 110px system-ui'; c.fillStyle = seen ? (ok2 ? '#69db7c' : '#ff8787') : '#ffffff33'; c.fillText(seen || '?', W / 2 + 155, 330);
+      c.strokeStyle = '#ffffff22'; c.lineWidth = 9; c.beginPath(); c.arc(W / 2 + 155, 285, 80, 0, 7); c.stroke(); c.strokeStyle = '#69db7c'; c.beginPath(); c.arc(W / 2 + 155, 285, 80, -Math.PI / 2, -Math.PI / 2 + clamp(hold / HOLD, 0, 1) * Math.PI * 2); c.stroke();
+      c.font = '600 14px system-ui'; c.fillStyle = '#cbd5e1'; c.fillText(E.usingCam ? (E.hands.length ? (seen ? 'Veo la «' + seen + '»' : 'No reconozco esa seña: ábrela más o gírala de frente') : 'Muestra tu mano') : 'Pulsa la tecla ' + want, W / 2, 470);
+      if (flash > 0) { c.fillStyle = 'rgba(105,219,124,' + flash * 0.4 + ')'; c.fillRect(0, 0, W, H); }
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 28, p.col); c.globalAlpha = 1; }
+      fx.draw(c, E.q);
+    }
+    if (E.state === 'over') E.ranking(rankRows([score], s => s + ' pts · ' + ok + ' bien · ' + skipped + ' sin lograr'), '¡BUEN DELETREO!');
+  },
+  onKey() {},
+});
+window.__signos = () => ({ri, idx, score, ok, skipped, cur: cur && cur.word, pos: cur && cur.pos, hold, seen});
+window.__classify = classify; window.__LET = LET;
+</script>
+</body>
+</html>
