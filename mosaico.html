@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mosaico de bloques</title>
+<script src="pwa.js?v=14"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#12141c;color:#eef;font-family:system-ui,sans-serif;display:flex;flex-direction:column;min-height:100vh}
+header{display:flex;gap:10px;align-items:center;padding:8px 12px;background:#1b1f2c;flex-wrap:wrap}
+header a{color:#9cf;text-decoration:none}
+header h1{font-size:18px;margin:0;flex:1}
+main{display:flex;gap:14px;padding:12px;flex-wrap:wrap;justify-content:center;flex:1}
+.pane{display:flex;flex-direction:column;gap:8px;align-items:center}
+canvas{background:#000;border-radius:8px;max-width:92vw}
+#out{max-height:70vh}
+.bar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+button,select,label.btn{background:#2d3550;color:#fff;border:0;border-radius:8px;padding:9px 13px;font-size:15px;cursor:pointer}
+button.pri{background:#e0a000;color:#111;font-weight:700}
+button:hover,label.btn:hover{filter:brightness(1.2)}
+#list{background:#1b1f2c;border-radius:10px;padding:10px;min-width:210px;max-width:260px;font-size:14px}
+#list h3{margin:0 0 6px;font-size:15px}
+.row{display:flex;align-items:center;gap:8px;padding:3px 0}
+.sw{width:18px;height:18px;border-radius:4px;border:1px solid #fff4}
+.row b{margin-left:auto}
+#msg{opacity:.75;font-size:13px;text-align:center;max-width:520px}
+</style>
+</head>
+<body>
+<header><a href="index.html">← Juegos</a><h1>🧱 Mosaico de bloques</h1></header>
+<main>
+  <div class="pane">
+    <canvas id="cam" width="480" height="360"></canvas>
+    <div class="bar">
+      <button class="pri" id="snap">📸 Capturar</button>
+      <button id="live">🎥 En vivo</button>
+      <label class="btn">🖼 Subir foto<input id="file" type="file" accept="image/*" hidden></label>
+    </div>
+    <div class="bar">
+      <select id="size"><option value="24">24×18 (pequeño)</option><option value="32" selected>32×24</option><option value="48">48×36</option><option value="64">64×48 (detalle)</option></select>
+      <select id="pal"><option value="color">Colores</option><option value="mono">Un color</option><option value="duo">Retro 4 tonos</option></select>
+      <select id="shape"><option value="stud">Con tetones</option><option value="flat">Planas</option></select>
+    </div>
+  </div>
+  <div class="pane">
+    <canvas id="out" width="640" height="480"></canvas>
+    <div class="bar"><button id="png">💾 Descargar imagen</button><button id="csv">📋 Descargar lista</button></div>
+  </div>
+  <div id="list"><h3>Lista de piezas</h3><div id="rows">Captura una imagen…</div><div id="tot" style="margin-top:8px;opacity:.8"></div></div>
+</main>
+<div id="msg" style="text-align:center;padding:8px">Se convierte la imagen en un cuadro de placas de 1×1 con 12 colores. Todo ocurre en tu equipo, nada se sube.</div>
+<script>
+const PAL=[['Blanco',245,245,240],['Negro',25,25,30],['Gris claro',160,162,168],['Gris oscuro',80,84,92],['Rojo',200,30,35],['Naranja',240,125,20],['Amarillo',250,205,30],['Verde',40,150,70],['Azul',30,100,200],['Celeste',110,190,230],['Marrón',110,70,40],['Piel',235,180,140]];
+const MONO=[[0,1,3,2,0]]; // se usa distinto abajo
+const cam=document.getElementById('cam'),cx=cam.getContext('2d');
+const out=document.getElementById('out'),ox=out.getContext('2d');
+const vid=document.createElement('video');vid.playsInline=true;vid.muted=true;
+let live=false,stream=null,frozen=null,grid=null,raf=0;
+const $=id=>document.getElementById(id);
+async function startCam(){
+ if(stream)return;
+ try{stream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480,facingMode:'user'}});vid.srcObject=stream;await vid.play();loop();}
+ catch(e){$('msg').textContent='No pude abrir la cámara ('+e.name+'). Puedes subir una foto.';}
+}
+function drawSrc(src,sw,sh){
+ cx.save();cx.clearRect(0,0,480,360);
+ const r=Math.max(480/sw,360/sh),w=sw*r,h=sh*r;
+ cx.translate(480,0);cx.scale(-1,1); // espejo
+ cx.drawImage(src,(480-w)/2,(360-h)/2,w,h);cx.restore();
+}
+function loop(){cancelAnimationFrame(raf);const f=()=>{if(live&&vid.videoWidth){drawSrc(vid,vid.videoWidth,vid.videoHeight);build();}raf=requestAnimationFrame(f)};raf=requestAnimationFrame(f)}
+function pick(r,g,b,mode){
+ let best=0,bd=1e9,pool=PAL;
+ if(mode==='mono')pool=null;
+ if(mode==='duo'){const l=.3*r+.59*g+.11*b;return l<64?1:l<128?3:l<192?2:0;}
+ if(mode==='mono'){const l=.3*r+.59*g+.11*b;return l<50?1:l<110?3:l<170?2:l<225?9:0;} // negro/gris/celeste/blanco
+ for(let i=0;i<pool.length;i++){const p=pool[i];const dr=r-p[1],dg=g-p[2],db=b-p[3];const d=dr*dr*.3+dg*dg*.59+db*db*.11;if(d<bd){bd=d;best=i}}
+ return best;
+}
+function build(){
+ const n=+$('size').value,W=n,H=n*3/4|0;
+ const t=document.createElement('canvas');t.width=W;t.height=H;const tx=t.getContext('2d');
+ tx.drawImage(cam,0,0,W,H);
+ const d=tx.getImageData(0,0,W,H).data;
+ const mode=$('pal').value;grid=new Uint8Array(W*H);
+ // realce suave de contraste
+ for(let i=0;i<W*H;i++){
+  let r=d[i*4],g=d[i*4+1],b=d[i*4+2];
+  r=(r-128)*1.2+128;g=(g-128)*1.2+128;b=(b-128)*1.2+128;
+  grid[i]=pick(r,g,b,mode);
+ }
+ grid.W=W;grid.H=H;render();
+}
+function render(){
+ if(!grid)return;
+ const W=grid.W,H=grid.H,c=Math.floor(Math.min(640/W,480/H));
+ out.width=W*c;out.height=H*c;
+ const stud=$('shape').value==='stud';
+ const counts=new Array(PAL.length).fill(0);
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+  const k=grid[y*W+x];counts[k]++;const p=PAL[k];
+  ox.fillStyle=`rgb(${p[1]},${p[2]},${p[3]})`;ox.fillRect(x*c,y*c,c,c);
+  if(stud){
+   ox.fillStyle='rgba(255,255,255,.28)';ox.beginPath();ox.arc(x*c+c/2,y*c+c/2,c*.34,0,7);ox.fill();
+   ox.strokeStyle='rgba(0,0,0,.35)';ox.lineWidth=Math.max(1,c*.06);ox.stroke();
+  } else {ox.strokeStyle='rgba(0,0,0,.2)';ox.strokeRect(x*c+.5,y*c+.5,c,c);}
+ }
+ const rows=counts.map((n,i)=>[i,n]).filter(a=>a[1]).sort((a,b)=>b[1]-a[1]);
+ $('rows').innerHTML=rows.map(([i,n])=>`<div class="row"><span class="sw" style="background:rgb(${PAL[i][1]},${PAL[i][2]},${PAL[i][3]})"></span>${PAL[i][0]}<b>${n}</b></div>`).join('');
+ $('tot').textContent=`${W*H} piezas 1×1 · tablero ${W}×${H}`;
+ window.__counts=counts;
+}
+$('snap').onclick=()=>{ if(live){live=false;} build(); };
+$('live').onclick=async()=>{await startCam();live=true;};
+$('file').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;live=false;
+ const img=new Image();img.onload=()=>{drawSrc(img,img.width,img.height);build();URL.revokeObjectURL(img.src)};img.src=URL.createObjectURL(f);
+};
+['size','pal','shape'].forEach(id=>$(id).onchange=()=>{live?0:(grid&&(id==='shape'?render():build()))});
+$('png').onclick=()=>{const a=document.createElement('a');a.download='mosaico.png';a.href=out.toDataURL('image/png');a.click();};
+$('csv').onclick=()=>{
+ const c=window.__counts||[];let s='Color,Cantidad\n';c.forEach((n,i)=>{if(n)s+=PAL[i][0]+','+n+'\n'});
+ const a=document.createElement('a');a.download='piezas.csv';a.href=URL.createObjectURL(new Blob([s],{type:'text/csv'}));a.click();
+};
+// arranca en vivo
+(async()=>{await startCam();live=!!stream;})();
+</script>
+</body>
+</html>
