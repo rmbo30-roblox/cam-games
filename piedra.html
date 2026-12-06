@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Piedra, papel o tijera</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, makePointer} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+const EMO = ['✊️', '✋️', '✌️'], NAME = ['Piedra', 'Papel', 'Tijera'], FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+const WINS = 3, KEYS = [['KeyA', 'KeyS', 'KeyD'], ['KeyJ', 'KeyK', 'KeyL']];
+const BEAT = [0.7, 1.3, 1.9], YA = 2.5, SAMPLE = [2.55, 3.05], REVEAL = 3.1;
+let rt = 0, phase = 'round', resT = 0, wins = [0, 0], pick = [-1, -1], counts = [], kb = [-1, -1], res = null, beatDone = 0, pointer = null, shakeT = 0, rounds = 0;
+
+const emoCache = {};                                  // los emoji grandes se dibujan una vez y se reusan
+const bigEmoji = s => {
+  if (emoCache[s]) return emoCache[s];
+  const cv = document.createElement('canvas'); cv.width = cv.height = 240; const x = cv.getContext('2d');
+  x.font = '190px ' + FONT; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff'; x.fillText(s, 120, 124);
+  return emoCache[s] = cv;
+};
+const gOf = h => {                                    // 0 piedra · 1 papel · 2 tijera · -1 no se entiende
+  if (h.gesture === 'Closed_Fist') return 0; if (h.gesture === 'Open_Palm') return 1; if (h.gesture === 'Victory') return 2;
+  const l = h.lm; if (!l) return -1;
+  const asp = (window.__E && __E.imgW / __E.imgH) || 1.78, d = (a, b) => Math.hypot((l[a].x - l[b].x) * asp, l[a].y - l[b].y);
+  const ext = [[8, 6], [12, 10], [16, 14], [20, 18]].map(([t, p]) => d(t, 0) > d(p, 0) * 1.12);
+  const n = ext.filter(Boolean).length;
+  if (n === 0) return 0; if (n === 4) return 1; if (ext[0] && ext[1] && !ext[2] && !ext[3]) return 2; return -1;
+};
+function handFor(E, i) {
+  const hs = E.hands; if (!hs || !hs.length) return null;
+  const big = a => a.length ? a.reduce((p, q) => q.size > p.size ? q : p) : null;
+  if (E.N === 1) return big(hs);
+  return big(hs.filter(h => (i === 0) === (h.x < E.W / 2)));
+}
+const cur = (E, i) => { const h = E.usingCam ? handFor(E, i) : null; return h ? gOf(h) : -1; };
+const beats = (a, b) => (a - b + 3) % 3 === 1 ? 1 : (a === b ? 0 : -1);   // papel(1) gana a piedra(0), tijera(2) a papel(1), piedra(0) a tijera(2)
+
+function newRound(E) {
+  rt = 0; phase = 'round'; res = null; beatDone = 0; pick = [-1, -1]; kb = [-1, -1]; counts = [[0, 0, 0], [0, 0, 0]];
+  KEYS.flat().concat(['Digit1', 'Digit2', 'Digit3']).forEach(k => keys.took(k));        // descarta teclas pulsadas antes
+}
+function settle(E) {
+  const two = E.N === 2, p = [];
+  for (let i = 0; i < 2; i++) {
+    if (i === 1 && !two) { p[1] = Math.floor(Math.random() * 3); continue; }
+    const c = counts[i], tot = c[0] + c[1] + c[2];
+    p[i] = kb[i] >= 0 ? kb[i] : (tot >= 2 ? c.indexOf(Math.max(...c)) : -1);
+  }
+  pick = p; rounds++;
+  let msg, who = 0;                                   // who: 1 gana J1 · 2 gana el otro · 0 nadie
+  if (p[0] < 0 && p[1] < 0) msg = 'No vi las manos: otra vez';
+  else if (p[0] < 0) { msg = two ? 'J1: no vi tu mano' : 'No vi tu mano: otra vez'; who = two ? 2 : 0; }
+  else if (p[1] < 0) { msg = 'J2: no vi tu mano'; who = 1; }
+  else { const r = beats(p[0], p[1]); who = r > 0 ? 1 : r < 0 ? 2 : 0; msg = who === 0 ? 'EMPATE' : two ? (who === 1 ? '¡PUNTO PARA J1!' : '¡PUNTO PARA J2!') : (who === 1 ? '¡GANAS!' : '¡PIERDES!'); }
+  if (who) wins[who - 1]++;
+  res = {msg, who, valid: p[0] >= 0 && p[1] >= 0};
+  phase = 'result'; resT = 2;
+  const x = who === 1 ? 270 : 690;
+  if (who) { fx.ring(x, 270, 130, who === 1 ? COLORS[0] : COLORS[1]); fx.sparks(x, 250, 22, '#ffe066', 380); who === 1 || E.N === 2 ? sfx.coin() : sfx.hurt(); }
+  else if (res.valid) sfx.bump();
+}
+
+const E = createEngine({
+  title: 'Piedra, papel o tijera', mode: 'hands', hands: 2,
+  desc: 'El clásico con la cámara. <b>Sacude el puño</b> al ritmo de «piedra… papel… tijera… ¡YA!» y en el «¡YA!» muestra: <b>✊ puño</b> = piedra, <b>✋ mano abierta</b> = papel, <b>✌ dos dedos</b> = tijera. El primero en llegar a 3 puntos gana.<br><b>1 jugador</b> contra la máquina, o <b>2 jugadores</b> (cada uno con su mano, uno a cada lado de la pantalla).<br>Sin cámara: <b>A S D</b> (J1) y <b>J K L</b> (J2), o toca los botones.',
+  music: 'dusk', maxPlayers: 2, kbMax: 2, touchOk: true, kbLabel: 'Teclado (J1: A S D · J2: J K L) o toque',
+  hint: 'Muestra puño, mano abierta o tijera ✌ a la cámara',
+  start(E) { wins = [0, 0]; rounds = 0; shakeT = 0; fx.clear(); newRound(E); if (!pointer) pointer = makePointer(E); },
+  update(E, dt) {
+    fx.update(dt);
+    if (phase === 'result') { resT -= dt; if (resT <= 0) { if (Math.max(...wins) >= WINS) { E.over(); sfx.clear(); } else newRound(E); } return; }
+    rt += dt;
+    BEAT.forEach((b, k) => { if (beatDone === k && rt >= b) { beatDone++; sfx.pass(); } });
+    if (beatDone === 3 && rt >= YA) { beatDone = 4; sfx.star(); }
+    if (rt >= 0.3 && rt < SAMPLE[1]) {                                   // el teclado vale en cualquier momento antes del reveal
+      for (let i = 0; i < Math.min(2, E.N); i++) KEYS[i].forEach((k, g) => { if (keys.took(k)) kb[i] = g; });
+      if (E.N === 1) ['Digit1', 'Digit2', 'Digit3'].forEach((k, g) => { if (keys.took(k)) kb[0] = g; });
+    }
+    if (pointer && pointer.down && E.N === 1 && rt >= 0.3) { for (let g = 0; g < 3; g++) { const bx = 330 + g * 110; if (pointer.x > bx && pointer.x < bx + 100 && pointer.y > 440 && pointer.y < 520) kb[0] = g; } }
+    if (rt >= SAMPLE[0] && rt <= SAMPLE[1]) for (let i = 0; i < E.N; i++) { const g = cur(E, i); if (g >= 0) counts[i][g]++; }
+    if (rt >= REVEAL) settle(E);
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createRadialGradient(W / 2, 200, 40, W / 2, 260, 620); bg.addColorStop(0, '#2c3e78'); bg.addColorStop(1, '#0c1024'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 0.2);
+    c.fillStyle = '#ffffff0d'; c.beginPath(); c.arc(270, 270, 170, 0, 7); c.arc(690, 270, 170, 0, 7); c.fill();
+    c.fillStyle = '#ffffff22'; c.fillRect(W / 2 - 2, 70, 4, 330);
+    const play = E.state === 'play' || E.state === 'over';
+    if (play) {
+      const two = E.N === 2, who = ['J1', two ? 'J2' : 'PC'], me = [two ? 'J1' : 'TÚ', who[1]];
+      for (let i = 0; i < 2; i++) {
+        const x = 270 + i * 420; E.panel(x - 110, 14, 220, 52);
+        c.textAlign = 'center'; c.font = '800 16px system-ui'; c.fillStyle = COLORS[i]; c.fillText(me[i], x - 60, 46);
+        for (let k = 0; k < WINS; k++) { c.fillStyle = k < wins[i] ? '#ffd43b' : '#ffffff22'; c.beginPath(); c.arc(x - 8 + k * 34, 40, 11, 0, 7); c.fill(); }
+      }
+      // manos
+      const shake = phase === 'round' && rt < SAMPLE[0], bob = shake ? Math.sin(rt * 9) * 28 : 0;
+      for (let i = 0; i < 2; i++) {
+        const x = 270 + i * 420; let e = 0, scale = 1;
+        if (shake) e = 0; else if (pick[i] >= 0) e = pick[i]; else e = -1;
+        c.save(); c.translate(x, 270 + (shake ? bob : 0));
+        if (phase === 'result' && res) { scale = 1 + Math.max(0, 0.35 - (2 - resT) * 0.5) ; if (res.who && res.who === i + 1) scale *= 1.12; }
+        c.scale((i === 1 ? -1 : 1) * scale, scale); c.rotate(shake ? (i ? -1 : 1) * Math.sin(rt * 9) * 0.12 : 0);
+        c.drawImage(bigEmoji(e >= 0 ? EMO[e] : (phase === 'result' ? '❓' : EMO[0])), -120, -120); c.restore();
+        if (phase === 'result' && pick[i] >= 0) E.bigText(NAME[pick[i]], x, 400, 28, '#fff');
+      }
+      // cuenta
+      if (phase === 'round') {
+        const w = rt < BEAT[0] ? '¡Prepárate!' : rt < BEAT[1] ? 'PIEDRA…' : rt < BEAT[2] ? 'PAPEL…' : rt < YA ? 'TIJERA…' : rt < SAMPLE[1] ? '¡YA!' : '';
+        if (w) E.bigText(w, W / 2, 130, rt >= YA ? 78 : 54, rt >= YA ? '#ffd43b' : '#fff');
+      } else if (res && E.state === 'play') E.bigText(res.msg, W / 2, 130, 52, res.who === 1 ? '#69db7c' : res.who === 2 ? (two ? '#4dabf7' : '#ff6b6b') : '#cbd5e1');
+      // lo que veo con la cámara
+      if (E.usingCam) for (let i = 0; i < E.N; i++) {
+        const h = handFor(E, i), g = h ? gOf(h) : -1, x = E.N === 1 ? W / 2 : 270 + i * 420;
+        E.panel(x - 130, 440, 260, 44); c.textAlign = 'center'; c.font = '700 20px system-ui';
+        c.fillStyle = !h ? '#f0b429' : g >= 0 ? '#69db7c' : '#ff8787'; c.fillText(!h ? 'Muestra tu mano' : g >= 0 ? 'Te veo: ' + EMO[g] + ' ' + NAME[g] : 'No te entiendo…', x, 470);
+        if (h) { c.strokeStyle = COLORS[i]; c.lineWidth = 4; c.beginPath(); c.arc(h.x, h.y, h.size * 0.9, 0, 7); c.stroke(); }
+      }
+      // botones táctiles / ratón (1 jugador sin cámara)
+      if (!E.usingCam && E.N === 1) for (let g = 0; g < 3; g++) {
+        const bx = 330 + g * 110, sel = kb[0] === g; E.panel(bx, 440, 100, 80);
+        if (sel) { c.strokeStyle = '#ffd43b'; c.lineWidth = 4; c.strokeRect(bx, 440, 100, 80); }
+        c.font = '52px ' + FONT; c.textAlign = 'center'; c.fillStyle = '#fff'; c.fillText(EMO[g], bx + 50, 492);
+      }
+      if (!E.usingCam && E.N === 2) { c.font = '600 14px system-ui'; c.fillStyle = '#cbd5e1'; c.textAlign = 'center'; c.fillText('J1: A S D', 270, 520); c.fillText('J2: J K L', 690, 520); }
+    }
+    fx.draw(c, E.q);
+    if (E.state === 'over') {
+      c.fillStyle = '#000c'; c.fillRect(0, 0, W, H);
+      const two = E.N === 2, w = wins[0] > wins[1] ? 0 : 1;
+      E.bigText(two ? '¡GANA J' + (w + 1) + '!' : (w === 0 ? '¡GANASTE!' : 'GANÓ LA MÁQUINA'), W / 2, 200, 72, w === 0 ? '#ffd43b' : '#ff8787');
+      E.bigText(wins[0] + ' — ' + wins[1], W / 2, 300, 64, '#fff');
+      E.bigText(rounds + ' rondas', W / 2, 350, 22, '#94a3b8');
+      if (E.overT > 1.2) E.bigText(E.usingCam ? 'Mano abierta para jugar otra vez ✋' : 'Pulsa Espacio para jugar otra vez', W / 2, H - 60, 24, '#69db7c');
+    }
+  },
+  onKey() {},
+});
+window.__piedra = () => ({phase, rt, wins, pick, kb, res, counts, beatDone});
+</script>
+</body>
+</html>

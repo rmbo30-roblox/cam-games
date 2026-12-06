@@ -48,6 +48,11 @@ export function createEngine(cfg) {
   const W = 960, H = 540;
   const SIM = new URLSearchParams(location.search).has('sim');
   const maxN = cfg.maxPlayers || 4;
+  // cfg.mode: 'pose' (cuerpo, por defecto) | 'hands' (manos y gestos) | 'face' (cara y expresiones)
+  const MODE = cfg.mode || 'pose', BODY = MODE === 'pose';
+  const MODELS = {pose: 'pose_landmarker_lite.task', hands: 'gesture_recognizer.task', face: 'face_landmarker.task'};
+  const modelUrl = () => new URL('./models/' + MODELS[MODE], location.href).href;
+  const taskN = n => MODE === 'hands' ? (cfg.hands || 2) : n;      // cuántas manos/caras/personas buscar
   document.title = cfg.title;
   const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
   document.body.insertAdjacentHTML('afterbegin', `
@@ -126,6 +131,7 @@ export function createEngine(cfg) {
 
   const E = {
     ctx, W, H, T, sim: SIM, state: 'menu', usingCam: false, t: 0, overT: 0, restartReq: false, canvas: cv,
+    mode: MODE, hands: [], faces: [], confirmT: 0,
     get N() { return N; }, set N(v) { N = v; },
     get imgW() { return testInfo.w; }, get imgH() { return testInfo.h; },
     get hasFeed() { return !SIM && camOn && grab.width > 0; },
@@ -164,13 +170,15 @@ export function createEngine(cfg) {
         else if (m.type === 'result') onWorkerResult(m);
       };
       w.onerror = () => fail(new Error('error del worker'));
-      w.postMessage({type: 'init', wasm: new URL('./vendor/mediapipe/wasm', location.href).href, model: new URL('./models/pose_landmarker_lite.task', location.href).href, n: N});
+      w.postMessage({type: 'init', task: MODE, wasm: new URL('./vendor/mediapipe/wasm', location.href).href, model: modelUrl(), n: taskN(N)});
     });
   }
   function onWorkerResult(m) {
     wBusy = false; if (!camOn || !wInfo) return;
     detMs = detMs * 0.8 + m.ms * 0.2; detCount++; detN++;
-    processPoses(m.lm || [], wInfo.sw, wInfo.vh, true);
+    if (BODY) processPoses(m.lm || [], wInfo.sw, wInfo.vh, true);
+    else if (MODE === 'hands') processHands((m.res && m.res.hands) || [], wInfo.sw, wInfo.vh);
+    else processFaces((m.res && m.res.faces) || [], wInfo.sw, wInfo.vh);
   }
   async function startCamera() {
     if (SIM) { camOn = true; return; }
@@ -179,16 +187,21 @@ export function createEngine(cfg) {
       camOn = true; return;
     }
     closeDetectors();
-    msg('Cargando detector de pose…');
+    msg(BODY ? 'Cargando detector de pose…' : MODE === 'hands' ? 'Cargando detector de manos…' : 'Cargando detector de cara…');
     if (typeof Worker !== 'undefined' && !new URLSearchParams(location.search).has('noworker')) {
       try { worker = await initWorker(); } catch (e) { console.warn('Worker no disponible, uso hilo principal:', e); worker = null; }
     }
     if (!worker) {
       const mp = await import('./vendor/mediapipe/vision_bundle.mjs');
       const fs = await mp.FilesetResolver.forVisionTasks(new URL('./vendor/mediapipe/wasm', location.href).href);
-      const opts = d => ({baseOptions: {modelAssetPath: new URL('./models/pose_landmarker_lite.task', location.href).href, delegate: d}, runningMode: 'VIDEO', numPoses: N});
-      try { landmarker = await mp.PoseLandmarker.createFromOptions(fs, opts('GPU')); delegateName = 'GPU'; }
-      catch (e) { landmarker = await mp.PoseLandmarker.createFromOptions(fs, opts('CPU')); delegateName = 'CPU'; }
+      const opts = d => {
+        const o = {baseOptions: {modelAssetPath: modelUrl(), delegate: d}, runningMode: 'VIDEO'};
+        if (BODY) o.numPoses = N; else if (MODE === 'hands') o.numHands = taskN(N); else { o.numFaces = N; o.outputFaceBlendshapes = true; }
+        return o;
+      };
+      const Cls = BODY ? mp.PoseLandmarker : MODE === 'hands' ? mp.GestureRecognizer : mp.FaceLandmarker;
+      try { landmarker = await Cls.createFromOptions(fs, opts('GPU')); delegateName = 'GPU'; }
+      catch (e) { landmarker = await Cls.createFromOptions(fs, opts('CPU')); delegateName = 'CPU'; }
     }
     lmN = N;
     msg('Abriendo cámara…'); await openStream();
@@ -202,7 +215,13 @@ export function createEngine(cfg) {
 
   function detect() {
     if (!camOn) return;
-    if (SIM) { detCount++; bright = 130; processPoses(window.__simPoses || [], 1000, 600); return; }
+    if (SIM) {
+      detCount++; bright = 130;
+      if (BODY) processPoses(window.__simPoses || [], 1000, 600);
+      else if (MODE === 'hands') setHands(window.__simHands || []);
+      else setFaces(window.__simFaces || []);
+      return;
+    }
     if (video.readyState < 2 || video.currentTime === lastVT) return;
     lastVT = video.currentTime;
     const vw = video.videoWidth, vh0 = video.videoHeight;
@@ -230,9 +249,81 @@ export function createEngine(cfg) {
       return;
     }
     lastDetStart = nowM; const t0 = performance.now();
-    const res = landmarker.detectForVideo(grab, t0);
-    detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
-    processPoses(res.landmarks || [], sw, vh, true);
+    if (BODY) {
+      const res = landmarker.detectForVideo(grab, t0);
+      detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
+      processPoses(res.landmarks || [], sw, vh, true);
+    } else if (MODE === 'hands') {
+      const r = landmarker.recognizeForVideo(grab, t0);
+      detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
+      processHands((r.landmarks || []).map((l, i) => ({lm: l, gesture: r.gestures && r.gestures[i] && r.gestures[i][0] ? r.gestures[i][0].categoryName : 'None'})), sw, vh);
+    } else {
+      const r = landmarker.detectForVideo(grab, t0);
+      detMs = detMs * 0.8 + (performance.now() - t0) * 0.2; detN++;
+      processFaces((r.faceLandmarks || []).map((l, i) => {
+        const bs = {}; for (const c of (r.faceBlendshapes && r.faceBlendshapes[i] ? r.faceBlendshapes[i].categories : [])) bs[c.categoryName] = c.score;
+        return {lm: l, bs};
+      }), sw, vh);
+    }
+  }
+  /* ---- manos y cara: de los puntos crudos a valores fáciles para los juegos (todo en píxeles del lienzo, en espejo) ---- */
+  const HAND_BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+  function processHands(list, sw, vh) {
+    const hs = list.map(h => {
+      const l = h.lm, px = i => (1 - l[i].x) * W, py = i => l[i].y * H;
+      const cx = [0, 5, 9, 13, 17].reduce((s, i) => s + px(i), 0) / 5, cy = [0, 5, 9, 13, 17].reduce((s, i) => s + py(i), 0) / 5;
+      const size = Math.hypot(px(0) - px(9), py(0) - py(9));
+      const tip = [4, 8, 12, 16, 20].map(i => ({x: px(i), y: py(i)}));
+      return {x: cx, y: cy, size, gesture: h.gesture || 'None', tip, index: tip[1], lm: l,
+        pinch: Math.hypot(px(4) - px(8), py(4) - py(8)) / Math.max(10, size)};
+    });
+    hs.sort((a, b) => a.x - b.x);
+    setHands(hs);
+    testInfo.w = sw; testInfo.h = vh;
+    drawPreviewTask();
+  }
+  function setHands(hs) {
+    E.hands = hs;
+    T.forEach((t, i) => { t.present = i === 0 ? hs.length > 0 : hs.length > i; });
+  }
+  const bsv = (bs, k) => (bs && bs[k]) || 0;
+  function processFaces(list, sw, vh) {
+    const fs = list.map(f => {
+      const l = f.lm, b = f.bs || {}, px = i => (1 - l[i].x) * W, py = i => l[i].y * H;
+      const w = Math.max(20, Math.hypot(px(234) - px(454), py(234) - py(454)));
+      const eyeA = {x: px(33), y: py(33)}, eyeB = {x: px(263), y: py(263)}, le = eyeA.x < eyeB.x ? eyeA : eyeB, re = eyeA.x < eyeB.x ? eyeB : eyeA;
+      const mx = (px(234) + px(454)) / 2, midEyeY = (le.y + re.y) / 2, mouthY = py(13);
+      return {x: px(1), y: py(1), w, lm: l, bs: b,
+        smile: (bsv(b, 'mouthSmileLeft') + bsv(b, 'mouthSmileRight')) / 2,
+        open: bsv(b, 'jawOpen'),
+        brows: Math.max(bsv(b, 'browInnerUp'), (bsv(b, 'browOuterUpLeft') + bsv(b, 'browOuterUpRight')) / 2),
+        frown: (bsv(b, 'browDownLeft') + bsv(b, 'browDownRight')) / 2,
+        sad: (bsv(b, 'mouthFrownLeft') + bsv(b, 'mouthFrownRight')) / 2,
+        blinkL: bsv(b, 'eyeBlinkLeft'), blinkR: bsv(b, 'eyeBlinkRight'),
+        wide: (bsv(b, 'eyeWideLeft') + bsv(b, 'eyeWideRight')) / 2,
+        pucker: bsv(b, 'mouthPucker'), cheek: bsv(b, 'cheekPuff'), tongue: bsv(b, 'tongueOut'),
+        tilt: Math.atan2(re.y - le.y, re.x - le.x),                              // + = cabeza inclinada hacia la derecha de la pantalla
+        yaw: (px(1) - mx) / (w / 2),                                             // -1..1 girar a los lados
+        pitch: (py(1) - midEyeY) / Math.max(10, mouthY - midEyeY) - 0.55,         // + = mirar abajo
+        mouth: {x: px(13), y: (py(13) + py(14)) / 2, w: Math.abs(px(61) - px(291))}};
+    });
+    fs.sort((a, b) => a.x - b.x);
+    setFaces(fs);
+    testInfo.w = sw; testInfo.h = vh;
+    drawPreviewTask();
+  }
+  function setFaces(fs) {
+    E.faces = fs;
+    T.forEach((t, i) => { t.present = fs.length > i; });
+  }
+  function drawPreviewTask() {
+    const pw = camCv.width = 360, ph = camCv.height = Math.round(360 * (testInfo.h || 9) / (testInfo.w || 16));
+    pctx.save(); pctx.translate(pw, 0); pctx.scale(-1, 1); pctx.drawImage(grab, 0, 0, pw, ph); pctx.restore();
+    pctx.fillStyle = '#69db7c'; pctx.strokeStyle = '#69db7c'; pctx.lineWidth = 2;
+    for (const h of E.hands || []) {
+      for (const [a, b] of HAND_BONES) { pctx.beginPath(); pctx.moveTo((1 - h.lm[a].x) * pw, h.lm[a].y * ph); pctx.lineTo((1 - h.lm[b].x) * pw, h.lm[b].y * ph); pctx.stroke(); }
+    }
+    for (const f of E.faces || []) for (let i = 0; i < f.lm.length; i += 6) pctx.fillRect((1 - f.lm[i].x) * pw - 1, f.lm[i].y * ph - 1, 2, 2);
   }
   function processPoses(list, sw, vh, draw) {
     const cand = [];
@@ -337,12 +428,12 @@ export function createEngine(cfg) {
       ctx.textAlign = 'left'; ctx.font = '700 20px system-ui'; ctx.fillStyle = COLORS[r.i]; ctx.fillText(NAMES[r.i], W / 2 - 170, y + 31);
       ctx.textAlign = 'right'; ctx.fillStyle = '#fff'; ctx.fillText(r.text, W / 2 + 210, y + 31);
     });
-    if (E.overT > 1.2) E.bigText(E.usingCam ? '¡Salta para jugar otra vez!' : 'Pulsa Espacio para jugar otra vez', W / 2, H - 50, 26, '#69db7c');
+    if (E.overT > 1.2) E.bigText(E.usingCam ? (BODY ? '¡Salta para jugar otra vez!' : MODE === 'hands' ? 'Muestra la mano abierta para jugar otra vez' : '¡Abre bien la boca para jugar otra vez!') : 'Pulsa Espacio para jugar otra vez', W / 2, H - 50, 26, '#69db7c');
   };
 
   /* ---------------- estados ---------------- */
   function begin() {
-    E.t = 0; E.overT = 0; E.restartReq = false; E.state = 'play';
+    E.t = 0; E.overT = 0; E.restartReq = false; E.confirmT = 0; E.state = 'play';
     $('pauseMenu').style.display = 'none';
     if (cfg.music) playMusic(cfg.music); else stopMusic();
     cfg.start(E);
@@ -364,6 +455,7 @@ export function createEngine(cfg) {
     try { await startCamera(); } catch (e) { msg('No se pudo iniciar la cámara: ' + e.message); return; }
     T.length = 0; for (let i = 0; i < N; i++) T.push(mkTracker());
     E.usingCam = true; $('menu').style.display = 'none'; E.calT = 0; E.state = 'calib';
+    if (!BODY) begin();                                    // manos y cara no necesitan calibración
   };
   $('btnTest').onclick = async () => {
     unlock(); N = +$('nPlayers').value;
@@ -372,7 +464,7 @@ export function createEngine(cfg) {
     E.usingCam = true; $('menu').style.display = 'none'; E.state = 'test';
   };
   const testRecal = () => T.forEach(t => { t.base = null; });
-  const testPlay = () => { if (E.state !== 'test') return; T.forEach(t => { t.base = null; t.samples = []; }); E.calT = 0; E.state = 'calib'; };
+  const testPlay = () => { if (E.state !== 'test') return; if (!BODY) { begin(); return; } T.forEach(t => { t.base = null; t.samples = []; }); E.calT = 0; E.state = 'calib'; };
   $('btnTestPlay').onclick = testPlay; $('btnTestRecal').onclick = testRecal; $('btnTestMenu').onclick = goMenu;
   $('btnMenu').onclick = goMenu; $('btnPause').onclick = pauseGame; $('pResume').onclick = resumeGame;
   $('pRestart').onclick = () => { if (E.usingCam) { begin(); } else begin(); };
@@ -410,6 +502,7 @@ export function createEngine(cfg) {
     if (now - lastFpsT > 1000) { fps = detCount * 1000 / (now - lastFpsT); detCount = 0; lastFpsT = now; }
     const inTest = E.state === 'test';
     $('testBar').style.display = inTest ? 'flex' : 'none';
+    if (!BODY) $('btnTestRecal').style.display = 'none';
     $('btnPause').style.display = E.state === 'play' ? 'block' : 'none';
     $('btnMenu').style.display = E.state === 'over' ? 'block' : 'none';
     camCv.style.display = (camOn && !inTest && !cfg.hidePreview) ? 'block' : 'none';
@@ -435,7 +528,40 @@ export function createEngine(cfg) {
     }
     if (E.state === 'paused') { ctx.fillStyle = '#000a'; ctx.fillRect(0, 0, W, H); E.bigText('No te veo…', W / 2, 270, 56, '#f0b429'); }
   }
+  const GNAME = {Closed_Fist: 'Puño ✊', Open_Palm: 'Mano abierta ✋', Victory: 'Victoria ✌', Pointing_Up: 'Índice ☝', Thumb_Up: 'Pulgar arriba 👍', Thumb_Down: 'Pulgar abajo 👎', ILoveYou: 'Te quiero 🤟', None: '—'};
+  E.GNAME = GNAME;
+  function drawTaskTest() {
+    const c = ctx; c.fillStyle = '#05070f'; c.fillRect(0, 0, W, H);
+    if (!SIM && grab.width) { c.save(); c.globalAlpha = 0.92; c.translate(W, 0); c.scale(-1, 1); c.drawImage(grab, 0, 0, W, H); c.restore(); }
+    c.lineWidth = 3; c.lineCap = 'round';
+    const lines = [];
+    if (MODE === 'hands') {
+      c.strokeStyle = '#69db7c'; c.fillStyle = '#ffd43b';
+      for (const h of E.hands) {
+        if (h.lm) for (const [a, b] of HAND_BONES) { c.beginPath(); c.moveTo((1 - h.lm[a].x) * W, h.lm[a].y * H); c.lineTo((1 - h.lm[b].x) * W, h.lm[b].y * H); c.stroke(); }
+        for (const p of h.tip || []) { c.beginPath(); c.arc(p.x, p.y, 6, 0, 7); c.fill(); }
+        E.bigText(GNAME[h.gesture] || h.gesture, h.x, h.y - h.size - 18, 30, '#fff');
+      }
+      lines.push(E.hands.length ? `Veo ${E.hands.length} mano${E.hands.length > 1 ? 's' : ''}: prueba puño, mano abierta y victoria ✌` : 'No veo tus manos: muéstralas frente a la cámara, con buena luz');
+    } else {
+      c.fillStyle = '#69db7c';
+      const bars = [['Sonrisa', 'smile'], ['Boca abierta', 'open'], ['Cejas arriba', 'brows'], ['Ceño', 'frown'], ['Ojo izq.', 'blinkL'], ['Ojo der.', 'blinkR'], ['Beso', 'pucker']];
+      E.faces.forEach((f, k) => {
+        if (f.lm) for (let i = 0; i < f.lm.length; i += 3) c.fillRect((1 - f.lm[i].x) * W - 1, f.lm[i].y * H - 1, 3, 3);
+        if (k === 0) bars.forEach(([name, key], j) => {
+          const y = 120 + j * 34, v = Math.min(1, f[key] || 0);
+          E.panel(18, y - 20, 250, 30); c.fillStyle = '#69db7c'; c.fillRect(24, y - 12, 150 * v, 14); c.strokeStyle = '#fff4'; c.strokeRect(24, y - 12, 150, 14);
+          c.fillStyle = '#fff'; c.font = '600 13px system-ui'; c.textAlign = 'left'; c.fillText(name, 182, y); c.fillStyle = '#69db7c';
+        });
+      });
+      lines.push(E.faces.length ? 'Veo tu cara: sonríe, abre la boca, levanta las cejas, guiña un ojo' : 'No veo tu cara: mira a la cámara con buena luz y sin gorra');
+    }
+    E.bigText('Prueba de cámara', W / 2, 52, 34, '#fff');
+    E.bigText(lines[0], W / 2, H - 70, 20,(MODE === 'hands' ? E.hands.length : E.faces.length) ? '#69db7c' : '#ff8787');
+    c.textAlign = 'center';
+  }
   function drawTestScreen() {
+    if (!BODY) return drawTaskTest();
     drawCamTest(ctx, {W, H, grab, hasImg: !SIM && grab.width > 0, imgW: SIM ? testInfo.w : (grab.width || 16), imgH: SIM ? testInfo.h : (grab.height || 9),
       T, N, cand: testInfo.cand, COLORS, NAMES, mode: 'none', bright, fps, sim: SIM, jT: jT(), dT: dT()});
   }
@@ -462,7 +588,7 @@ export function createEngine(cfg) {
         }
       }
     } else if (E.state === 'play') {
-      if (E.usingCam && T.every(t => t.lost > 1.0)) E.state = 'paused';
+      if (E.usingCam && BODY && T.every(t => t.lost > 1.0)) E.state = 'paused';
       E.t += dt; cfg.update(E, dt);
     } else if (E.state === 'paused') {
       if (T.some(t => t.present)) E.state = 'play';
@@ -470,7 +596,11 @@ export function createEngine(cfg) {
       T.forEach(t => t.edge = false);
     } else if (E.state === 'over') {
       E.overT += dt;
-      const go = E.restartReq || T.some(t => t.edge); T.forEach(t => t.edge = false);
+      if (!BODY && E.usingCam) {                       // manos: palma abierta · cara: boca bien abierta
+        const ok = MODE === 'hands' ? E.hands.some(h => h.gesture === 'Open_Palm') : E.faces.some(f => f.open > 0.6);
+        E.confirmT = ok ? E.confirmT + dt : 0;
+      }
+      const go = E.restartReq || T.some(t => t.edge) || E.confirmT > 0.7; T.forEach(t => t.edge = false);
       if (E.overT > 1.2 && go) begin();
     }
     if (E.state === 'test') drawTestScreen();

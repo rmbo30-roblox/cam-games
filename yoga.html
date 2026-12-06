@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yoga</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {makeKeys, rankRows, playing} from './ctl.js?v=14';
+const fx = createFx(), keys = makeKeys();
+
+/* ---------- figura de palitos: ángulos desde "hacia abajo" (0), + hacia la derecha de la pantalla; 180 = arriba ---------- */
+const SEG = {u: 0.32, f: 0.30, t: 0.62, s: 0.60}, TORSO = 0.7, SH = 0.25, HIP = 0.18;
+const dir = a => [Math.sin(a * Math.PI / 180), Math.cos(a * Math.PI / 180)];
+function fig(sp) {                                                // puntos en unidades; hombros a 0.5 de ancho, cadera en (0,0), y hacia abajo
+  const lean = (sp.lean || 0) * Math.PI / 180, rot = ([x, y]) => [x * Math.cos(lean) - (y) * Math.sin(lean), x * Math.sin(lean) + y * Math.cos(lean)];
+  const chain = (o, a, b, la, lb) => { const d1 = dir(a), d2 = dir(b), e = [o[0] + d1[0] * la, o[1] + d1[1] * la]; return [e, [e[0] + d2[0] * lb, e[1] + d2[1] * lb]]; };
+  const shL = [-SH, -TORSO], shR = [SH, -TORSO];
+  const [elL, wrL] = chain(shL, sp.aL[0], sp.aL[1], SEG.u, SEG.f), [elR, wrR] = chain(shR, sp.aR[0], sp.aR[1], SEG.u, SEG.f);
+  const hipL = [-HIP, 0], hipR = [HIP, 0];
+  const [knL, anL] = chain(hipL, sp.lL[0], sp.lL[1], SEG.t, SEG.s), [knR, anR] = chain(hipR, sp.lR[0], sp.lR[1], SEG.t, SEG.s);
+  const up = {shL, shR, elL, elR, wrL, wrR, head: [0, -TORSO - 0.3], neck: [0, -TORSO]};
+  const f = {}; for (const k in up) f[k] = lean ? rot(up[k]) : up[k];
+  return {...f, hipL, hipR, knL, knR, anL, anR};
+}
+const POSES = [
+  {id: 'montana', name: 'Montaña con brazos arriba', tip: 'Pies juntos y los brazos estirados hacia el cielo', spec: {aL: [-172, -176], aR: [172, 176], lL: [-3, -3], lR: [3, 3]}, need: 'arms'},
+  {id: 'estrella', name: 'Estrella', tip: 'Brazos en cruz y piernas bien abiertas', spec: {aL: [-90, -90], aR: [90, 90], lL: [-24, -24], lR: [24, 24]}, need: 'all'},
+  {id: 'guerrero', name: 'Guerrero II', tip: 'Piernas muy abiertas, una rodilla doblada y brazos en cruz', spec: {aL: [-90, -90], aR: [90, 90], lL: [-65, 0], lR: [38, 38]}, need: 'all'},
+  {id: 'arbol', name: 'Árbol', tip: 'Sobre una pierna, el otro pie junto a la rodilla y las manos juntas arriba', spec: {aL: [-170, 130], aR: [170, -130], lL: [0, 0], lR: [70, -69]}, need: 'all'},
+  {id: 'silla', name: 'Silla', tip: 'Dobla las rodillas como si te sentaras y sube los brazos', spec: {aL: [-172, -176], aR: [172, 176], lL: [-55, 10], lR: [55, -10]}, need: 'all'},
+  {id: 'oracion', name: 'Oración', tip: 'Manos juntas frente al pecho, codos hacia abajo', spec: {aL: [-20, 100], aR: [20, -100], lL: [-3, -3], lR: [3, 3]}, need: 'arms'},
+  {id: 'lateral', name: 'Inclinación lateral', tip: 'Brazos arriba y dobla el torso hacia un lado', spec: {aL: [-172, -176], aR: [172, 176], lL: [-3, -3], lR: [3, 3], lean: 26}, need: 'arms'},
+];
+POSES.forEach(p => { p.fig = fig(p.spec); });
+
+/* ---------- evaluación de una pose a partir de los 33 puntos (coordenadas de imagen sin espejo) ---------- */
+const ARMS = [11, 12, 13, 14, 15, 16], ALL = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+function evaluate(pose, lm, asp, extraLean) {
+  const need = pose.need === 'all' ? ALL : ARMS;
+  for (const i of need) if (!lm[i] || (lm[i].visibility != null && lm[i].visibility < 0.5)) return {q: 0, hint: pose.need === 'all' ? 'Aléjate: que se vean tus piernas y brazos' : 'Que se vean tus brazos y hombros'};
+  const P = i => ({x: lm[i].x * asp, y: lm[i].y}), d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const sL = P(11), sR = P(12), eL = P(13), eR = P(14), wL = P(15), wR = P(16), hL = P(23), hR = P(24), kL = P(25), kR = P(26), aL = P(27), aR = P(28);
+  const sw = Math.max(0.02, d(sL, sR)), sMid = {x: (sL.x + sR.x) / 2, y: (sL.y + sR.y) / 2}, hMid = {x: (hL.x + hR.x) / 2, y: (hL.y + hR.y) / 2};
+  const torso = pose.need === 'all' || (lm[23].visibility == null || lm[23].visibility > 0.5) ? Math.max(0.02, d(sMid, hMid)) : sw * 1.4;
+  const ang = (a, b, c) => { const v1 = [a.x - b.x, a.y - b.y], v2 = [c.x - b.x, c.y - b.y]; return Math.acos(clamp((v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) + 1e-9), -1, 1)) * 180 / Math.PI; };
+  const armUp = (s, w) => clamp((s.y - w.y) / sw / 1.05, 0, 1);
+  const armOut = (s, w) => clamp(1 - Math.abs(w.y - s.y) / (0.5 * sw), 0, 1) * clamp(Math.abs(w.x - s.x) / sw / 0.95, 0, 1);
+  const straight = (s, e, w) => clamp((ang(s, e, w) - 125) / 40, 0, 1);
+  const wd = d(wL, wR) / sw, ankD = d(aL, aR) / sw;
+  const kneeL = ang(hL, kL, aL), kneeR = ang(hR, kR, aR);
+  const vis = ids => ids.every(i => lm[i] && (lm[i].visibility == null || lm[i].visibility > 0.5));
+  const hipsVis = vis([23, 24]), legsVis = vis([23, 24, 25, 26, 27, 28]);
+  const legsStraight = clamp((Math.min(kneeL, kneeR) - 140) / 20, 0, 1);
+  const parts = [];
+  let hint = '';
+  switch (pose.id) {
+    case 'montana':
+      parts.push(armUp(sL, wL), armUp(sR, wR), straight(sL, eL, wL), straight(sR, eR, wR));
+      if (hipsVis) parts.push(clamp(1 - (Math.abs(sMid.x - hMid.x) / torso - 0.12) / 0.2, 0, 1));      // torso derecho
+      if (legsVis) parts.push(legsStraight);                                                            // piernas estiradas
+      hint = 'Estira los brazos y el cuerpo hacia arriba'; break;
+    case 'estrella': parts.push(armOut(sL, wL), armOut(sR, wR), clamp((ankD - 1.2) / 0.8, 0, 1), legsStraight); hint = 'Brazos en cruz y piernas abiertas y estiradas'; break;
+    case 'guerrero': {
+      const bent = Math.min(kneeL, kneeR), str = Math.max(kneeL, kneeR);
+      parts.push(armOut(sL, wL), armOut(sR, wR), clamp((ankD - 2.2) / 0.8, 0, 1), clamp((165 - bent) / 45, 0, 1), clamp((str - 150) / 20, 0, 1)); hint = 'Abre más las piernas y dobla la rodilla delantera'; break;
+    }
+    case 'arbol': {
+      const rIsL = aL.y < aR.y, ra = rIsL ? aL : aR, sa = rIsL ? aR : aL, sk = rIsL ? kR : kL, sKnee = rIsL ? kneeR : kneeL;
+      const h = (sa.y - ra.y) / Math.max(0.02, sa.y - sk.y);
+      parts.push(clamp(h / 0.9, 0, 1), clamp((sKnee - 140) / 25, 0, 1), (armUp(sL, wL) + armUp(sR, wR)) / 2, clamp(1 - (wd - 0.3) / 0.7, 0, 1)); hint = 'Sube el pie a la rodilla y junta las manos arriba'; break;
+    }
+    case 'silla': { const r = (((aL.y + aR.y) / 2) - hMid.y) / torso; parts.push(clamp((1.7 - r) / 0.35, 0, 1), armUp(sL, wL), armUp(sR, wR), clamp(1 - Math.abs(aL.y - aR.y) / (0.5 * sw), 0, 1)); hint = 'Baja más, como sentándote, y sube los brazos'; break; }
+    case 'oracion': {
+      const mw = (wL.y + wR.y) / 2, t = (mw - sMid.y) / torso;
+      parts.push(clamp(1 - (wd - 0.25) / 0.5, 0, 1), clamp(1 - Math.abs(t - 0.35) / 0.35, 0, 1), clamp((150 - (ang(sL, eL, wL) + ang(sR, eR, wR)) / 2) / 50, 0, 1)); hint = 'Junta las manos frente al pecho'; break;
+    }
+    case 'lateral': parts.push(armUp(sL, wL), armUp(sR, wR), clamp(Math.abs(sMid.x - hMid.x) / torso / 0.38, 0, 1)); hint = 'Brazos arriba e inclina el torso a un lado'; break;
+  }
+  const mean = parts.reduce((a, b) => a + b, 0) / parts.length, mn = Math.min(...parts);
+  return {q: 0.5 * mean + 0.5 * mn, hint, parts};
+}
+// puntos sintéticos (para probar sin cámara): lo mismo que se dibuja, convertido a coordenadas de imagen
+function synth(f, asp = 1000 / 600) {
+  const SX = 0.18, SY = SX * asp, CX = 0.5, CY = 0.56, lm = [];
+  const put = (i, p) => { lm[i] = {x: 1 - (CX + p[0] * SX), y: CY + p[1] * SY, z: 0, visibility: 1}; };
+  const map = {0: f.head, 11: f.shL, 12: f.shR, 13: f.elL, 14: f.elR, 15: f.wrL, 16: f.wrR, 23: f.hipL, 24: f.hipR, 25: f.knL, 26: f.knR, 27: f.anL, 28: f.anR};
+  for (const [i, p] of Object.entries(map)) put(+i, p);
+  const near = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 17: 15, 19: 15, 21: 15, 18: 16, 20: 16, 22: 16, 29: 27, 31: 27, 30: 28, 32: 28};
+  for (const [i, j] of Object.entries(near)) lm[i] = {...lm[j]};
+  return lm;
+}
+window.__yoga = {POSES, synth, evaluate, fig};
+
+/* ---------- juego ---------- */
+const COUNT = 5, INTRO = 4, NEEDT = 7, LIMIT = 26;
+let order = [], idx = 0, phase = 'intro', pt = 0, hold = [], acc = [], accT = [], qs = [], score = [], stars = [], hint = '', doneT = 0, results = [], last = [];
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+function begin(E) { phase = 'intro'; pt = 0; hold = Array(E.N).fill(0); acc = Array(E.N).fill(0); accT = Array(E.N).fill(0); qs = Array(E.N).fill(0); last = Array(E.N).fill(0); sfx.warn(); }
+
+function drawFig(c, f, cx, cy, S, col, lw = 9) {
+  const X = p => cx + p[0] * S, Y = p => cy + p[1] * S;
+  const L = (a, b) => { c.beginPath(); c.moveTo(X(a), Y(a)); c.lineTo(X(b), Y(b)); c.stroke(); };
+  c.lineCap = 'round'; c.lineJoin = 'round'; c.strokeStyle = col; c.lineWidth = lw;
+  L(f.shL, f.elL); L(f.elL, f.wrL); L(f.shR, f.elR); L(f.elR, f.wrR); L(f.shL, f.shR);
+  L(f.shL, f.hipL); L(f.shR, f.hipR); L(f.hipL, f.hipR);
+  L(f.hipL, f.knL); L(f.knL, f.anL); L(f.hipR, f.knR); L(f.knR, f.anR); L(f.neck, f.head);
+  c.fillStyle = col; c.beginPath(); c.arc(X(f.head), Y(f.head), 0.16 * S, 0, 7); c.fill();
+  c.fillStyle = '#fff'; for (const k of ['elL', 'elR', 'knL', 'knR', 'wrL', 'wrR', 'anL', 'anR']) { c.beginPath(); c.arc(X(f[k]), Y(f[k]), lw * 0.55, 0, 7); c.fill(); }
+}
+const E = createEngine({
+  title: 'Yoga', mode: 'pose', maxPlayers: 2,
+  desc: 'Cinco posturas de yoga al azar. Mira el dibujo, <b>copia la postura y mantenla unos segundos</b>: la pantalla mide qué tan bien la haces (de 0 a 100 %) y te da hasta ⭐⭐⭐ por postura.<br>Necesitas <b>verte de cuerpo entero</b> (de pies a manos arriba): colócate a 2–3 m. Hasta 2 jugadores a la vez.<br>Sin cámara: mantén <b>Espacio</b> para simular una postura perfecta.',
+  music: 'dusk', kbMax: 1, touchOk: false, kbLabel: 'Teclado (mantén Espacio = postura perfecta)',
+  hint: 'Ponte de pie, de cuerpo entero y centrado',
+  start(E) {
+    order = shuffle(POSES.map((_, i) => i)).slice(0, COUNT); idx = 0; score = Array(E.N).fill(0); results = []; fx.clear(); keys.took('Space'); begin(E);
+  },
+  update(E, dt) {
+    fx.update(dt);
+    const P = POSES[order[idx]];
+    if (phase === 'done') { doneT -= dt; if (doneT <= 0) { idx++; if (idx >= COUNT) { E.over(); sfx.clear(); } else begin(E); } return; }
+    pt += dt;
+    if (phase === 'intro') { if (pt >= INTRO) { phase = 'hold'; pt = 0; sfx.star(); } return; }
+    const asp = E.imgW / E.imgH;
+    for (let i = 0; i < E.N; i++) {
+      let q = 0, h = '';
+      const t = E.T[i];
+      if (!E.usingCam) q = keys['Space'] ? 1 : 0;
+      else if (t && t.present && t.lm) { const r = evaluate(P, t.lm, asp); q = r.q; h = r.hint; }
+      else h = 'No te veo';
+      qs[i] += (q - qs[i]) * Math.min(1, dt * 7); last[i] = h || last[i];
+      accT[i] += hold[i] < NEEDT ? dt : 0;
+      if (hold[i] < NEEDT) {
+        if (qs[i] >= 0.7) { hold[i] += dt; acc[i] += qs[i] * dt; score[i] += qs[i] * 12 * dt; if (Math.floor(hold[i]) !== Math.floor(hold[i] - dt)) sfx.pass(); }
+        else hold[i] = Math.max(0, hold[i] - dt * 0.5);
+      }
+    }
+    const allDone = hold.every(h => h >= NEEDT), timeout = pt >= LIMIT;
+    if (allDone || timeout) {
+      const row = hold.map((h, i) => { const ok = h >= NEEDT, avg = ok ? acc[i] / Math.max(0.01, h) : 0, st = !ok ? 0 : avg >= 0.88 ? 3 : avg >= 0.78 ? 2 : 1; if (ok) score[i] += 150 + 50 * st; return {ok, st}; });
+      results.push({name: P.name, row}); phase = 'done'; doneT = 2.2;
+      row.some(r => r.ok) ? sfx.coin() : sfx.bump();
+      row.forEach((r, i) => { if (r.ok) fx.sparks(480 + (i - (E.N - 1) / 2) * 200, 230, 20, '#ffe066', 340); });
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#3a2a63'); bg.addColorStop(0.55, '#a8456b'); bg.addColorStop(1, '#f2a65a'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 0.5);
+    if (playing(E) && order.length && E.state !== 'over') {
+      const P = POSES[order[idx]];
+      for (let i = 0; i < E.N; i++) if (E.usingCam) { const col = qs[i] >= 0.7 ? '#69db7c' : COLORS[i]; E.drawSkeleton(c, i, 5); if (qs[i] >= 0.7) { c.save(); c.globalAlpha = 0.5; E.drawSkeleton(c, i, 9); c.restore(); } }
+      // panel con el dibujo objetivo
+      c.fillStyle = '#120a2acc'; c.beginPath(); c.roundRect(24, 84, 330, 430, 18); c.fill();
+      drawFig(c, P.fig, 189, 322, 120, '#ffe9a8', 10);
+      E.bigText('Postura ' + (idx + 1) + '/' + COUNT, 189, 118, 22, '#fff');
+      // textos
+      E.panel(380, 14, 560, 104); c.textAlign = 'center'; c.font = '800 34px system-ui'; c.fillStyle = '#fff'; c.fillText(P.name, 660, 56);
+      c.font = '500 16px system-ui'; c.fillStyle = '#e2d8ff';
+      const words = P.tip.split(' '); let line = '', y = 84; for (const w of words) { if (c.measureText(line + w).width > 520) { c.fillText(line, 660, y); y += 22; line = ''; } line += w + ' '; } c.fillText(line, 660, y);
+      if (phase === 'intro') { E.bigText('¡Prepárate! ' + Math.ceil(INTRO - pt), 660, 250, 54, '#ffd43b'); }
+      else {
+        for (let i = 0; i < E.N; i++) {
+          const bx = E.N === 1 ? 440 : (i === 0 ? 400 : 680), bw = E.N === 1 ? 480 : 260, by = 442;
+          E.panel(bx, by, bw, 74);
+          c.textAlign = 'left'; c.font = '700 13px system-ui'; c.fillStyle = COLORS[i]; c.fillText(E.N > 1 || !E.usingCam ? 'J' + (i + 1) : 'TÚ', bx + 12, by + 20);
+          c.textAlign = 'right'; c.fillStyle = qs[i] >= 0.7 ? '#69db7c' : '#fff'; c.fillText('Postura ' + Math.round(qs[i] * 100) + '%', bx + bw - 12, by + 20);
+          c.fillStyle = '#ffffff22'; c.fillRect(bx + 12, by + 30, bw - 24, 10); c.fillStyle = qs[i] >= 0.7 ? '#69db7c' : '#ff9f43'; c.fillRect(bx + 12, by + 30, (bw - 24) * qs[i], 10);
+          c.fillStyle = '#ffffff22'; c.fillRect(bx + 12, by + 46, bw - 24, 14); c.fillStyle = '#ffd43b'; c.fillRect(bx + 12, by + 46, (bw - 24) * Math.min(1, hold[i] / NEEDT), 14);
+          c.textAlign = 'left'; c.font = '600 12px system-ui'; c.fillStyle = '#e2d8ff'; c.fillText(hold[i] >= NEEDT ? '¡Lograda! 🎉' : (qs[i] < 0.7 ? (last[i] || 'Copia el dibujo') : 'Mantén…'), bx + 12, by + 70);
+        }
+        const left = Math.max(0, LIMIT - pt); c.textAlign = 'center'; c.font = '700 14px system-ui'; c.fillStyle = '#fff'; c.fillText(Math.ceil(left) + ' s', 940, 140);
+      }
+      if (E.usingCam && !E.T.some(t => t.present) && phase !== 'done') E.bigText('Colócate de cuerpo entero frente a la cámara', 660, 230, 28, '#ffd43b');
+      if (phase === 'done') {
+        const r = results[results.length - 1]; c.fillStyle = '#000a'; c.fillRect(380, 150, 560, 250);
+        r.row.forEach((x, i) => { const cx = 660 + (i - (E.N - 1) / 2) * 220; E.bigText(x.ok ? '★'.repeat(x.st) + '☆'.repeat(3 - x.st) : '—', cx, 270, 64, x.ok ? '#ffd43b' : '#94a3b8'); E.bigText(x.ok ? (E.N > 1 ? 'J' + (i + 1) + ' · ' : '') + 'Muy bien' : (E.N > 1 ? 'J' + (i + 1) + ' · ' : '') + 'Otra vez será', cx, 320, 22, '#fff'); });
+      }
+      fx.draw(c, E.q);
+      // marcador
+      for (let i = 0; i < E.N; i++) { const x = 24 + i * 120; c.fillStyle = '#120a2acc'; c.beginPath(); c.roundRect(x, 14, 110, 56, 12); c.fill(); c.textAlign = 'left'; c.font = '700 11px system-ui'; c.fillStyle = COLORS[i]; c.fillText((E.N > 1 || !E.usingCam ? 'J' + (i + 1) : 'TÚ') + ' · PUNTOS', x + 10, 32); c.font = '800 24px system-ui'; c.fillStyle = '#fff'; c.fillText(Math.round(score[i]), x + 10, 58); }
+    }
+    if (E.state === 'over') {
+      c.fillStyle = '#120a2aea'; c.fillRect(0, 0, W, H);
+      E.bigText('¡NAMASTÉ! 🙏', W / 2, 86, 52, '#ffd43b');
+      results.forEach((r, k) => { const y = 130 + k * 52; E.panel(W / 2 - 330, y, 660, 44); c.textAlign = 'left'; c.font = '700 20px system-ui'; c.fillStyle = '#fff'; c.fillText(r.name, W / 2 - 312, y + 29); c.textAlign = 'right'; c.font = '800 22px system-ui'; c.fillStyle = '#ffd43b'; c.fillText(r.row.map((x, i) => (E.N > 1 ? 'J' + (i + 1) + ' ' : '') + (x.ok ? '★'.repeat(x.st) + '☆'.repeat(3 - x.st) : '—')).join('   '), W / 2 + 312, y + 30); });
+      const rows = rankRows(score, s => Math.round(s) + ' pts');
+      E.bigText(E.N > 1 ? 'Gana J' + (rows[0].i + 1) + ': ' + rows[0].text : 'Total: ' + rows[0].text, W / 2, 440, 34, '#fff');
+      if (E.overT > 1.2) E.bigText(E.usingCam ? '¡Salta para repetir!' : 'Pulsa Espacio para repetir', W / 2, H - 40, 24, '#69db7c');
+    }
+  },
+  onKey() {},
+});
+window.__yogaState = () => ({order: order.map(i => POSES[i].id), idx, phase, pt, hold, qs, score, results});
+</script>
+</body>
+</html>

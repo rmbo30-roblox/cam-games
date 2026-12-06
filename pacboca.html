@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pac-Boca</title>
+<script src="pwa.js?v=14"></script>
+</head>
+<body>
+<script type="module">
+import {createEngine, COLORS, sfx, clamp} from './engine.js?v=14';
+import {createFx} from './fx.js?v=14';
+import {playing} from './ctl.js?v=14';
+const fx = createFx();
+const CELL = 36, COLS = 25, ROWS = 13, OX = 30, OY = 68;
+const MAP = [
+  '#########################',
+  '#o.....................o#',
+  '#.###.#####.#.#####.###.#',
+  '#.......................#',
+  '#.###.#.#########.#.###.#',
+  '#.....#...........#.....#',
+  '#.....#.#.......#.#.....#',
+  '#.....#...........#.....#',
+  '#.###.#.#########.#.###.#',
+  '#.......................#',
+  '#.###.#####.#.#####.###.#',
+  '#o.....................o#',
+  '#########################'];
+const DIRS = {L: [-1, 0], R: [1, 0], U: [0, -1], D: [0, 1]};
+let grid, dots, pac, ghosts, score, lives, level, want, fright, ghostChain, freeze, calT, ctrl, energy, dashing, mouth, wallsImg, pops, readyT, kbEverUsed;
+const wall = (c, r) => r < 0 || r >= ROWS || c < 0 || c >= COLS || grid[r][c] === '#';
+const px = (e) => OX + (e.c + (e.nc - e.c) * e.p + 0.5) * CELL, py = (e) => OY + (e.r + (e.nr - e.r) * e.p + 0.5) * CELL;
+const mk = (c, r, spd) => ({c, r, nc: c, nr: r, p: 0, dx: 0, dy: 0, spd});
+
+function buildWalls() {
+  wallsImg = document.createElement('canvas'); wallsImg.width = 960; wallsImg.height = 540; const x = wallsImg.getContext('2d');
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) if (MAP[r][c] === '#') {
+    const X = OX + c * CELL, Y = OY + r * CELL;
+    x.fillStyle = '#1a2a8c'; x.beginPath(); x.roundRect(X + 2, Y + 2, CELL - 4, CELL - 4, 8); x.fill();
+    x.strokeStyle = '#4d6bff'; x.lineWidth = 2; x.stroke();
+    x.fillStyle = '#ffffff14'; x.beginPath(); x.roundRect(X + 6, Y + 6, CELL - 12, 8, 4); x.fill();
+  }
+}
+function resetMap() {
+  grid = MAP.map(r => r.split('')); dots = 0;
+  for (const r of grid) for (const ch of r) if (ch === '.' || ch === 'o') dots++;
+}
+function resetActors(E) {
+  const base = 3.9 + Math.min(level, 6) * 0.15;
+  pac = mk(12, 9, 4.3 + Math.min(level, 6) * 0.1); pac.dx = 0; pac.dy = 0; want = null;
+  const gs = [['#ff4d4d', 12, 6, 0], ['#ff9ee5', 10, 6, 2.5], ['#5de0ff', 14, 6, 5]];
+  ghosts = gs.map(([col, c, r, wait]) => { const g = mk(c, r, base); Object.assign(g, {col, hc: c, hr: r, wait, mode: 'home'}); return g; });
+  fright = 0; ghostChain = 0; freeze = 1.6; dashing = false;
+}
+const open = (c, r) => !wall(c, r);
+function ghostPick(g, E) {
+  const opts = [];
+  for (const [k, [dx, dy]] of Object.entries(DIRS)) {
+    if (open(g.c + dx, g.r + dy) && !(dx === -g.dx && dy === -g.dy && g.mode !== 'eaten')) opts.push([dx, dy]);
+  }
+  if (!opts.length) opts.push([-g.dx, -g.dy]);
+  let tgt = null;
+  if (g.mode === 'eaten') tgt = [g.hc, g.hr];
+  else if (g.mode === 'fright') tgt = null;
+  else if (Math.random() < 0.72) tgt = [pac.nc === pac.c && pac.nr === pac.r ? pac.c : pac.nc, pac.nc === pac.c && pac.nr === pac.r ? pac.r : pac.nr];
+  let best;
+  if (tgt) { let bd = 1e9; for (const o of opts) { const d = Math.hypot(g.c + o[0] - tgt[0], g.r + o[1] - tgt[1]) + Math.random() * 0.01; if (d < bd) { bd = d; best = o; } } }
+  else best = opts[Math.floor(Math.random() * opts.length)];
+  g.dx = best[0]; g.dy = best[1]; g.nc = g.c + g.dx; g.nr = g.r + g.dy;
+}
+function pacPick() {
+  const tryDir = d => d && open(pac.c + d[0], pac.r + d[1]);
+  if (tryDir(want)) { pac.dx = want[0]; pac.dy = want[1]; }
+  else if (!open(pac.c + pac.dx, pac.r + pac.dy)) { pac.dx = 0; pac.dy = 0; }
+  pac.nc = pac.c + pac.dx; pac.nr = pac.r + pac.dy;
+}
+function step(e, dt, pick, E) {
+  let rem = e.spd * dt;
+  while (rem > 1e-6) {
+    if (e.nc === e.c && e.nr === e.r) { pick(e, E); if (e.nc === e.c && e.nr === e.r) { e.p = 0; break; } e.p = 0; }
+    const need = 1 - e.p;
+    if (rem < need) { e.p += rem; rem = 0; }
+    else { rem -= need; e.c = e.nc; e.r = e.nr; e.p = 0; if (e === pac) eat(E); }
+  }
+}
+function eat(E) {
+  const ch = grid[pac.r][pac.c];
+  if (ch === '.' || ch === 'o') {
+    grid[pac.r][pac.c] = ' '; dots--;
+    if (ch === 'o') { score += 50; fright = Math.max(3.5, 7.5 - level * 0.6); ghostChain = 0; sfx.star(); ghosts.forEach(g => { if (g.mode === 'chase' || g.mode === 'fright') { g.mode = 'fright'; g.dx = -g.dx; g.dy = -g.dy; } }); }
+    else { score += 10; if (dots % 2) sfx.pass(); }
+    if (dots <= 0) { level++; sfx.clear(); pops.push({x: 480, y: 300, t: 1.4, txt: '¡Nivel ' + (level + 1) + '!', col: '#ffd43b'}); resetMap(); resetActors(E); }
+  }
+}
+function lose(E) {
+  lives--; fx.boom(px(pac), py(pac), 90, E.q); sfx.hurt();
+  if (lives <= 0) { E.over(); return; }
+  resetActors(E); ghosts.forEach(g => { g.wait = 1.2 + Math.random(); });
+}
+function readFace(E, dt) {
+  const f = E.usingCam ? E.faces[0] : null; if (!f) return null;
+  if (calT > 0) { calT -= dt; ctrl.sx += f.x; ctrl.sy += f.y; ctrl.n++; if (calT <= 0) { ctrl.cx = ctrl.sx / ctrl.n; ctrl.cy = ctrl.sy / ctrl.n; } return null; }
+  const dx = (f.x - ctrl.cx) / f.w, dy = (f.y - ctrl.cy) / f.w;
+  ctrl.dx = dx; ctrl.dy = dy;
+  if (Math.abs(dx) < 0.07 && Math.abs(dy) < 0.07) { ctrl.cx += (f.x - ctrl.cx) * 0.6 * dt; ctrl.cy += (f.y - ctrl.cy) * 0.6 * dt; }
+  const TH = 0.16;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < TH) return null;
+  return Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? DIRS.R : DIRS.L) : (dy > 0 ? DIRS.D : DIRS.U);
+}
+let swipe = null;
+const E = createEngine({
+  title: 'Pac-Boca', mode: 'face', maxPlayers: 1,
+  desc: 'Eres el comecocos. <b>Mueve la cabeza</b> (arriba, abajo, izquierda, derecha) para dirigirlo, come todos los puntos y <b>huye de los fantasmas</b>. Las bolas grandes los asustan: ¡cómetelos!<br><b>Abre la boca</b> para correr más rápido mientras te dure la energía, y ve cómo tu Pac-Boca abre y cierra la boca contigo.<br>Sin cámara: <b>flechas</b> (o WASD) y <b>Espacio</b> para correr, o desliza el dedo.',
+  music: 'night', kbMax: 1, touchOk: true, kbLabel: matchMedia('(pointer:coarse)').matches ? 'Dedo (desliza)' : 'Teclado (flechas + Espacio)',
+  hint: 'Mira al frente y mueve la cabeza para dirigir',
+  start(E) {
+    level = 0; score = 0; lives = 3; pops = []; energy = 1; mouth = 0.4; calT = E.usingCam ? 1.2 : 0; kbEverUsed = false;
+    ctrl = {sx: 0, sy: 0, n: 0, cx: 480, cy: 300, dx: 0, dy: 0}; swipe = null; fx.clear();
+    resetMap(); resetActors(E); if (!wallsImg) buildWalls();
+    if (!E._pacInit) {
+      E._pacInit = true;
+      addEventListener('keydown', e => {
+        const m = {ArrowLeft: 'L', KeyA: 'L', ArrowRight: 'R', KeyD: 'R', ArrowUp: 'U', KeyW: 'U', ArrowDown: 'D', KeyS: 'D'}[e.code];
+        if (m && E.state === 'play') { want = DIRS[m]; kbEverUsed = true; e.preventDefault(); }
+        if (e.code === 'Space') e.preventDefault();
+      });
+      E.canvas.addEventListener('pointerdown', ev => { swipe = {x: ev.clientX, y: ev.clientY}; });
+      addEventListener('pointerup', ev => {
+        if (!swipe) return; const dx = ev.clientX - swipe.x, dy = ev.clientY - swipe.y; swipe = null;
+        if (Math.hypot(dx, dy) < 28) return;
+        want = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? DIRS.R : DIRS.L) : (dy > 0 ? DIRS.D : DIRS.U); kbEverUsed = true;
+      });
+    }
+  },
+  update(E, dt) {
+    fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 30 * dt; }); pops = pops.filter(p => p.t > 0);
+    const f = E.usingCam ? E.faces[0] : null;
+    const d = readFace(E, dt); if (d) want = d;
+    if (calT > 0) return;
+    if (freeze > 0) { freeze -= dt; return; }
+    // boca: animación y carrera
+    const op = f ? f.open : 0;
+    const wantDash = E.usingCam ? op > 0.5 : (window.__dashKey || false);
+    mouth += ((E.usingCam ? 0.12 + op * 0.9 : 0.12 + (Math.sin(E.t * 14) * 0.5 + 0.5) * 0.45) - mouth) * Math.min(1, dt * 14);
+    dashing = wantDash && energy > 0.02;
+    energy = clamp(energy + (dashing ? -0.4 : 0.15) * dt, 0, 1);
+    const sp = pac.spd; pac.spd = sp * (dashing ? 1.35 : 1);
+    if (pac.p > 0 && want && want[0] === -pac.dx && want[1] === -pac.dy && (pac.dx || pac.dy)) {   // dar la vuelta a mitad de pasillo
+      [pac.c, pac.nc] = [pac.nc, pac.c]; [pac.r, pac.nr] = [pac.nr, pac.r]; pac.p = 1 - pac.p; pac.dx = want[0]; pac.dy = want[1];
+    }
+    step(pac, dt, pacPick, E); pac.spd = sp;
+    if (fright > 0) { fright -= dt; if (fright <= 0) ghosts.forEach(g => { if (g.mode === 'fright') g.mode = 'chase'; }); }
+    for (const g of ghosts) {
+      if (g.mode === 'home') { g.wait -= dt; if (g.wait <= 0) g.mode = fright > 0 ? 'fright' : 'chase'; continue; }
+      const base = g.spd; g.spd = base * (g.mode === 'fright' ? 0.6 : g.mode === 'eaten' ? 1.9 : 1);
+      step(g, dt, ghostPick, E); g.spd = base;
+      if (g.mode === 'eaten' && g.c === g.hc && g.r === g.hr) { g.mode = 'home'; g.wait = 1.5; }
+      if (g.mode === 'home') continue;
+      if (Math.hypot(px(g) - px(pac), py(g) - py(pac)) < CELL * 0.62) {
+        if (g.mode === 'fright') { ghostChain++; const p = 200 * Math.pow(2, ghostChain - 1); score += p; g.mode = 'eaten'; sfx.coin(); fx.ring(px(g), py(g), 70, '#5de0ff'); pops.push({x: px(g), y: py(g), t: 0.9, txt: '+' + p, col: '#5de0ff'}); }
+        else if (g.mode === 'chase') { lose(E); return; }
+      }
+    }
+  },
+  draw(E, c) {
+    const W = E.W, H = E.H;
+    const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#0a0a22'); bg.addColorStop(1, '#05050f'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    if (E.usingCam) E.drawFeed(c, 0.1);
+    if (playing(E) && grid) {
+      c.drawImage(wallsImg, 0, 0);
+      // puntos
+      for (let r = 0; r < ROWS; r++) for (let col = 0; col < COLS; col++) {
+        const ch = grid[r][col], x = OX + (col + 0.5) * CELL, y = OY + (r + 0.5) * CELL;
+        if (ch === '.') { c.fillStyle = '#ffe9a8'; c.beginPath(); c.arc(x, y, 3.2, 0, 7); c.fill(); }
+        else if (ch === 'o') { c.fillStyle = '#fff'; c.beginPath(); c.arc(x, y, 7 + Math.sin(E.t * 8) * 1.5, 0, 7); c.fill(); }
+      }
+      // fantasmas
+      for (const g of ghosts) {
+        if (g.mode === 'home' && Math.floor(E.t * 6) % 2) continue;
+        const x = px(g), y = py(g), R = CELL * 0.42, fr = g.mode === 'fright', flash = fr && fright < 2 && Math.floor(E.t * 8) % 2;
+        if (g.mode !== 'eaten') {
+          c.fillStyle = fr ? (flash ? '#fff' : '#2f43ff') : g.col;
+          c.beginPath(); c.arc(x, y - 2, R, Math.PI, 0); c.lineTo(x + R, y + R); const n = 4;
+          for (let k = 0; k < n; k++) { c.lineTo(x + R - (k + 0.5) * (2 * R / n), y + R - 6 + (k % 2 ? 0 : 0)); c.lineTo(x + R - (k + 1) * (2 * R / n), y + R); }
+          c.closePath(); c.fill();
+        }
+        c.fillStyle = '#fff'; for (const s of [-1, 1]) { c.beginPath(); c.arc(x + s * 6, y - 4, 5, 0, 7); c.fill(); }
+        c.fillStyle = fr && g.mode !== 'eaten' ? '#fff' : '#12204f'; for (const s of [-1, 1]) { c.beginPath(); c.arc(x + s * 6 + g.dx * 2, y - 4 + g.dy * 2, 2.4, 0, 7); c.fill(); }
+      }
+      // Pac
+      const x = px(pac), y = py(pac), ang = Math.atan2(pac.dy || 0, pac.dx || 1) * ((pac.dx || pac.dy) ? 1 : 0), m = clamp(mouth, 0.05, 0.9);
+      if (dashing) { c.strokeStyle = '#ffe06680'; c.lineWidth = 3; for (let k = 1; k <= 3; k++) { c.beginPath(); c.arc(x - pac.dx * k * 9, y - pac.dy * k * 9, CELL * 0.4, 0, 7); c.stroke(); } }
+      c.fillStyle = '#ffd43b'; c.beginPath(); c.moveTo(x, y); c.arc(x, y, CELL * 0.45, ang + m, ang + Math.PI * 2 - m); c.closePath(); c.fill();
+      c.fillStyle = '#10131f'; c.beginPath(); c.arc(x + Math.cos(ang - 1.1) * 8, y + Math.sin(ang - 1.1) * 8 - 2, 2.6, 0, 7); c.fill();
+      for (const p of pops) { c.globalAlpha = Math.min(1, p.t * 2); E.bigText(p.txt, p.x, p.y, 26, p.col); c.globalAlpha = 1; }
+      fx.draw(c, E.q);
+      // marcador
+      E.panel(16, 12, 220, 52); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('PUNTOS · NIVEL ' + (level + 1), 30, 29); c.font = '800 26px system-ui'; c.fillStyle = '#fff'; c.fillText(score, 30, 55);
+      E.panel(W - 236, 12, 220, 52); c.textAlign = 'left'; c.font = '700 12px system-ui'; c.fillStyle = '#ffd43b'; c.fillText('VIDAS', W - 222, 29);
+      for (let k = 0; k < lives; k++) { c.fillStyle = '#ffd43b'; c.beginPath(); c.moveTo(W - 210 + k * 30, 46); c.arc(W - 210 + k * 30, 46, 10, 0.5, Math.PI * 2 - 0.5); c.fill(); }
+      c.fillStyle = '#ffffff22'; c.fillRect(W - 120, 40, 90, 10); c.fillStyle = dashing ? '#ff9f43' : '#69db7c'; c.fillRect(W - 120, 40, 90 * energy, 10);
+      c.font = '600 10px system-ui'; c.fillStyle = '#cbd5e1'; c.fillText('ENERGÍA (abre la boca)', W - 120, 36);
+      if (calT > 0) { c.fillStyle = '#000b'; c.fillRect(0, 200, W, 140); E.bigText('Mira al frente, quieto…', W / 2, 262, 38, '#fff'); E.bigText(calT.toFixed(1), W / 2, 318, 40, '#69db7c'); }
+      else if (freeze > 0.2 && E.state === 'play') E.bigText('¡LISTO!', W / 2, 296, 52, '#ffd43b');
+      if (E.usingCam && E.state === 'play' && !E.faces.length) { c.fillStyle = '#000a'; c.fillRect(0, 230, W, 70); E.bigText('Colócate frente a la cámara', W / 2, 282, 36, '#f0b429'); }
+      if (E.usingCam && E.faces.length && calT <= 0) {            // joystick de cabeza
+        c.fillStyle = '#0008'; c.beginPath(); c.arc(70, H - 60, 38, 0, 7); c.fill(); c.strokeStyle = '#fff5'; c.lineWidth = 2; c.stroke();
+        c.fillStyle = '#69db7c'; c.beginPath(); c.arc(70 + clamp(ctrl.dx / 0.3, -1, 1) * 26, H - 60 + clamp(ctrl.dy / 0.3, -1, 1) * 26, 9, 0, 7); c.fill();
+      }
+    }
+    if (E.state === 'over') { c.fillStyle = '#000b'; c.fillRect(0, 0, W, H); E.bigText('FIN DEL JUEGO', W / 2, 190, 62, '#ff6b6b'); E.bigText(score + ' puntos', W / 2, 270, 52, '#fff'); E.bigText('Nivel ' + (level + 1), W / 2, 320, 26, '#94a3b8'); if (E.overT > 1.2) E.bigText(E.usingCam ? '¡Abre bien la boca para jugar otra vez!' : 'Pulsa Espacio para jugar otra vez', W / 2, H - 60, 26, '#69db7c'); }
+  },
+  onKey(E, e) { if (e.code === 'Space') window.__dashKey = true; },
+  onKeyUp(E, e) { if (e.code === 'Space') window.__dashKey = false; },
+});
+window.__pac = () => ({want, ctrl, pac: pac && {c: pac.c, r: pac.r, dx: pac.dx, dy: pac.dy}, ghosts: ghosts && ghosts.map(g => ({c: g.c, r: g.r, mode: g.mode})), score, lives, level, dots, fright, calT, freeze, energy, grid: grid && grid.map(r => r.join(''))});
+</script>
+</body>
+</html>
