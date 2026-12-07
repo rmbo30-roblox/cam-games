@@ -10,14 +10,8 @@
 <script type="module">
 import {makeQuiz} from './quiz.js?v=14';
 // forma de la boca de cada vocal: abertura (open), labios hacia delante (pucker) y estiramiento (smile)
-const classify = f => {
-  if (f.pucker > 0.4 && f.open < 0.28) return 'U';
-  if (f.pucker > 0.3 && f.open >= 0.28) return 'O';
-  if (f.smile > 0.4 && f.open < 0.22) return 'I';
-  if (f.open > 0.5) return 'A';
-  if (f.smile > 0.25 && f.open >= 0.12) return 'E';
-  return '';
-};
+import {makeFaceRead, dominant, best} from './facelib.js?v=14';
+const FR = makeFaceRead(), sc = E => FR.vowels(E.faces[0]);
 const HELP = {A: 'Boca bien abierta', E: 'Boca medio abierta y sonriente', I: 'Sonrisa ancha, dientes juntos', O: 'Labios en círculo', U: 'Labios muy juntos hacia delante'};
 const V = 'AEIOU'.split(''), WORDS = ['OSO', 'AMIGO', 'UVA', 'ELA', 'IGLU', 'OJO', 'AIRE', 'OLA'];
 const vow = w => w.replace(/[^AEIOU]/g, '').split('');
@@ -31,8 +25,9 @@ const E = makeQuiz({
   desc: 'Practica la <b>forma de la boca</b> de cada vocal: A, E, I, O, U. Es útil para lectura de labios y para ejercicios de lenguaje. Primero las vocales sueltas y luego las vocales de <b>palabras</b>, en orden.<br>Exagera el movimiento de la boca y mantén cada forma medio segundo. No hace falta hablar: solo se mira la boca.<br>Sin cámara: teclas A E I O U.',
   hint: 'Mira a la cámara, de frente y con buena luz', kbLabel: 'Teclado (A E I O U)',
   rounds, hold: 0.45, limit: 8,
-  check: (E, v) => E.faces[0] && classify(E.faces[0]) === v,
-  seen: E => E.faces[0] ? classify(E.faces[0]) : '',
+  tick: E => FR.update(E.faces[0]),
+  check: (E, v) => dominant(sc(E), v, 0.5, 0.95),
+  seen: E => best(sc(E), 0.4),
   feedback: (E, v, s) => E.faces[0] ? (s ? 'Veo la «' + s + '»' : 'Exagera la forma de la boca') : 'No veo tu cara',
   keyOf: v => 'Key' + v, kbHelp: v => 'Pulsa la tecla ' + v,
   drawModel(c, E, it, v, pos, W, H) {
@@ -44,7 +39,6 @@ const E = makeQuiz({
   },
   overTitle: '¡BUENA PRONUNCIACIÓN!',
 });
-window.__classifyVocal = classify;
 </script>
 </body>
 </html>

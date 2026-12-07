@@ -342,9 +342,15 @@ export function createEngine(cfg) {
     c.save(); c.globalAlpha = alpha == null ? 1 : alpha; c.imageSmoothingEnabled = true; c.translate(W, 0); c.scale(-1, 1); c.drawImage(maskCv, 0, 0, W, H); c.restore();
   };
   const bsv = (bs, k) => (bs && bs[k]) || 0;
+  const prevBs = [];                                                 // suavizado temporal de los blendshapes (quita el parpadeo del detector)
+  function smoothBs(raw, i) {
+    const p = prevBs[i] || (prevBs[i] = {}), out = {};
+    for (const k in raw) { const a = k.startsWith('eyeBlink') ? 0.8 : 0.5; out[k] = p[k] === undefined ? raw[k] : p[k] + (raw[k] - p[k]) * a; p[k] = out[k]; }
+    return out;
+  }
   function processFaces(list, sw, vh) {
-    const fs = list.map(f => {
-      const l = f.lm, b = f.bs || {}, px = i => (1 - l[i].x) * W, py = i => l[i].y * H;
+    const fs = list.map((f, fi) => {
+      const l = f.lm, b = f.bs ? smoothBs(f.bs, fi) : {}, px = i => (1 - l[i].x) * W, py = i => l[i].y * H;
       const w = Math.max(20, Math.hypot(px(234) - px(454), py(234) - py(454)));
       const eyeA = {x: px(33), y: py(33)}, eyeB = {x: px(263), y: py(263)}, le = eyeA.x < eyeB.x ? eyeA : eyeB, re = eyeA.x < eyeB.x ? eyeB : eyeA;
       const mx = (px(234) + px(454)) / 2, midEyeY = (le.y + re.y) / 2, mouthY = py(13);

@@ -30,7 +30,7 @@ export function makeQuiz(cfg) {
     update(E, dt) {
       fx.update(dt); pops.forEach(p => { p.t -= dt; p.y -= 34 * dt; }); pops = pops.filter(p => p.t > 0); flash = Math.max(0, flash - dt); bad = Math.max(0, bad - dt);
       if (!cur) return;
-      tm += dt; const id = stepId();
+      tm += dt; const id = stepId(); if (cfg.tick) cfg.tick(E, dt);
       const k = cfg.keyOf ? cfg.keyOf(id) : null;
       if (k && (Array.isArray(k) ? k : [k]).some(c => keys.took(c))) { stepOK(E); return; }
       let m = false; seen = '';

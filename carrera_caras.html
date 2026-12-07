@@ -11,17 +11,19 @@
 import {createEngine, COLORS, NAMES, sfx, clamp} from './engine.js?v=14';
 import {createFx} from './fx.js?v=14';
 import {makeKeys, rankRows, playing} from './ctl.js?v=14';
+import {makeFaceRead} from './facelib.js?v=14';
+const FR = [makeFaceRead(), makeFaceRead()];
 const fx = createFx(), keys = makeKeys();
 const FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
 const CH = [
-  {id: 'smile', emo: '😀', name: 'Sonrisa', f: f => f.smile / 0.55},
-  {id: 'open', emo: '😮', name: 'Boca abierta', f: f => f.open / 0.5},
-  {id: 'brows', emo: '🤨', name: 'Cejas arriba', f: f => f.brows / 0.55},
-  {id: 'kiss', emo: '😘', name: 'Beso', f: f => f.pucker / 0.5},
-  {id: 'wink', emo: '😉', name: 'Guiño', f: f => Math.abs(f.blinkL - f.blinkR) / 0.45},
-  {id: 'angry', emo: '😠', name: 'Enojo', f: f => f.frown / 0.5},
-  {id: 'puff', emo: '🐡', name: 'Mejillas', f: f => f.cheek / 0.4},
-  {id: 'tongue', emo: '😛', name: 'Lengua', f: f => f.tongue / 0.45},
+  {id: 'smile', emo: '😀', name: 'Sonrisa', f: n => n.smile * (1 - 0.4 * Math.min(1, n.open))},
+  {id: 'open', emo: '😮', name: 'Boca abierta', f: n => n.open * (1 - 0.5 * Math.min(1, n.funnel))},
+  {id: 'brows', emo: '🤨', name: 'Cejas arriba', f: n => n.brows * (1 - 0.6 * Math.min(1, n.open))},
+  {id: 'kiss', emo: '😘', name: 'Beso', f: n => Math.max(n.pucker, n.funnel * 0.9) * (1 - 0.7 * Math.min(1, n.open))},
+  {id: 'wink', emo: '😉', name: 'Guiño', f: n => n.wink},
+  {id: 'angry', emo: '😠', name: 'Enojo', f: n => n.frown * (1 - 0.6 * Math.min(1, n.smile))},
+  {id: 'puff', emo: '🐡', name: 'Mejillas', f: n => n.cheek},
+  {id: 'tongue', emo: '😛', name: 'Lengua', f: n => n.tongue},
 ];
 const NG = 12, GAP = 330, G0 = 520, FIN = G0 + NG * GAP + 160, SHOWD = 380, HOLD = 0.3, V0 = 170, VB = 300;
 let seq = [], run = [], t = 0, st = 'count', ct = 3.4, over = 0, pops = [], forced = [0, 0], order = 0;
@@ -54,7 +56,7 @@ const E = createEngine({
       const gx = G0 + r.g * GAP, dist = gx - r.x, active = r.g < NG && dist < SHOWD;
       if (active) {
         if (r.human) {
-          const face = E.usingCam ? E.faces[r.i] : null, v = forced[r.i] > 0 ? 1 : face ? clamp(CH[seq[r.g]].f(face), 0, 1.5) : 0;
+          const face = E.usingCam ? E.faces[r.i] : null, v = forced[r.i] > 0 ? 1 : face ? (FR[r.i].update(face), clamp(CH[seq[r.g]].f(FR[r.i].read(face)) / 0.9, 0, 1.5)) : 0;
           r.val = v; r.hold = v >= 1 ? r.hold + dt : Math.max(0, r.hold - dt * 2); if (r.hold >= HOLD) passGate(r, E);
         } else { r.cpuT += dt; r.val = clamp(r.cpuT / r.cpuD, 0, 1); if (r.cpuT >= r.cpuD) passGate(r, E); }
       }
