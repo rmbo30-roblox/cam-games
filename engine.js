@@ -1,6 +1,7 @@
 // Motor compartido de los juegos con cámara: cámara + MediaPipe, seguimiento de 1-4 jugadores,
 // calibración, test de cámara, pausa, pantalla completa, sonido y bucle principal.
 // Cada juego define: { title, desc, music, maxPlayers, kbMax, kbLabel, hint, start(E), update(E,dt), draw(E,ctx), onKey?(E,e) }
+import {poseModelFile, addModelSelect} from './posemodel.js';
 import {drawCamTest} from './camtest.js?v=14';
 import {unlock,sfx,playMusic,stopMusic,setSfx,setMusic,isSfx,isMus,pauseMusic,resumeMusic} from './audio.js?v=14';
 export {sfx,playMusic,stopMusic,unlock};
@@ -50,7 +51,7 @@ export function createEngine(cfg) {
   const maxN = cfg.maxPlayers || 4;
   // cfg.mode: 'pose' (cuerpo, por defecto) | 'hands' (manos y gestos) | 'face' (cara y expresiones)
   const MODE = cfg.mode || 'pose', BODY = MODE === 'pose';
-  const MODELS = {pose: 'pose_landmarker_lite.task', hands: 'gesture_recognizer.task', face: 'face_landmarker.task', seg: 'selfie_segmenter.tflite'};
+  const MODELS = {pose: poseModelFile(), hands: 'gesture_recognizer.task', face: 'face_landmarker.task', seg: 'selfie_segmenter.tflite'};
   const modelUrl = () => new URL('./models/' + MODELS[MODE], location.href).href;
   const taskN = n => MODE === 'hands' ? (cfg.hands || 2) : MODE === 'seg' ? 1 : n;      // cuántas manos/caras/personas buscar
   document.title = cfg.title;
@@ -96,6 +97,7 @@ export function createEngine(cfg) {
 </div>
 <div id="msg"></div>`);
   const $ = id => document.getElementById(id);
+  if (BODY) addModelSelect();
   const cv = $('game'), ctx = cv.getContext('2d'), camCv = $('cam'), pctx = camCv.getContext('2d');
   const msg = t => $('msg').textContent = t || '';
   addEventListener('error', e => { $('msg').style.color = '#ff8787'; $('msg').textContent = '⚠ Error en el juego: ' + e.message + ' — recarga con Ctrl+F5'; });

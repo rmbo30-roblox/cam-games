@@ -1,9 +1,12 @@
 // Utilidades de rendimiento compartidas por Cam Bros y el corredor:
 //  - createBackend: detector de pose en Web Worker (con respaldo al hilo principal)
 //  - createQuality: calidad adaptativa (resolucion del lienzo, tamano de captura, hueco entre detecciones)
+import {poseModelFile, addModelSelect} from './posemodel.js';
+addModelSelect();
+
 export async function createBackend(N, onResult) {
   const b = {worker: null, busy: false, delegate: '', info: null, landmarker: null};
-  const wasm = new URL('./vendor/mediapipe/wasm', location.href).href, model = new URL('./models/pose_landmarker_lite.task', location.href).href;
+  const wasm = new URL('./vendor/mediapipe/wasm', location.href).href, model = new URL('./models/' + poseModelFile(), location.href).href;
   if (typeof Worker !== 'undefined' && !new URLSearchParams(location.search).has('noworker')) {
     try {
       b.worker = await new Promise((resolve, reject) => {
