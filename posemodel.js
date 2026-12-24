@@ -5,8 +5,15 @@ export function poseModel() {
   return v === 'full' || v === 'lite' ? v : lowEnd ? 'lite' : 'full';
 }
 export const poseModelFile = () => 'pose_landmarker_' + poseModel() + '.task';
+export const modelLabel = () => '🎯 Detector: ' + (poseModel() === 'full' ? 'Preciso' : 'Rápido');
 // selector en el panel de ajustes; al cambiar se recarga para volver a cargar el detector
 export function addModelSelect() {
+  const m = document.getElementById('menu');
+  if (m) {
+    const b = document.createElement('div'); b.textContent = modelLabel();
+    b.style.cssText = 'font:700 13px system-ui;color:#ffd43b;border:1px solid #ffd43b66;border-radius:99px;padding:3px 12px';
+    const h = m.querySelector('h2'); if (h) h.after(b); else m.prepend(b);
+  }
   const p = document.getElementById('panel'); if (!p) return;
   const l = document.createElement('label');
   l.innerHTML = 'Detector <select><option value="full">Preciso</option><option value="lite">Rápido</option></select>';

@@ -282,5 +282,14 @@
   </div>
 </main>
 <footer>Servidor local · si algo no carga, recarga con Ctrl+F5</footer>
+<script type="module">
+// etiqueta en los juegos de cuerpo, que son los que usan el modelo de pose
+import {modelLabel} from './posemodel.js';
+const POSE = ['atrapa','aviones','baile','boxeo','corredor','correr','esqui','esquivabolas','fitness','fruta','globos','invasores','ladrillos','mario','muro','penaltis','pintura','pong','simon','snake','tetris','topos','vuelo','yoga'];
+for (const n of POSE) {
+  const meta = document.querySelector('a.card[href="' + n + '.html"] .meta'); if (!meta) continue;
+  const b = document.createElement('span'); b.className = 'b'; b.textContent = modelLabel(); b.style.color = '#ffd43b'; meta.appendChild(b);
+}
+</script>
 </body>
 </html>
