@@ -3,7 +3,7 @@ import bpy, json, math, os
 from mathutils import Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 poses = {p['id']: p for p in json.load(open(os.path.join(HERE, 'poses.json')))}
-ELEGIDAS = ['montana', 'guerrero', 'arbol']
+ELEGIDAS = list(poses)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
@@ -58,11 +58,14 @@ def build(pid):
     # brazos
     for s in 'LR':
         y = -.06 if pid == 'arbol' else 0
+        yw = y
+        if pid == 'oracion': y, yw = -.1, -.29                        # manos por delante del pecho
         limb(col, P('sh' + s), P('el' + s, y), .095, .068, PIEL)
         limb(col, P('sh' + s), P('sh' + s).lerp(P('el' + s, y), .45), .108, .09, POLERA)
-        limb(col, P('el' + s, y), P('wr' + s, y), .068, .048, PIEL)
+        limb(col, P('el' + s, y), P('wr' + s, yw), .068, .048, PIEL)
         d = (P('wr' + s) - P('el' + s)).normalized()
-        ball(col, P('wr' + s, y) + d * .07, .07, PIEL, (.95, .7, 1.1))
+        if pid == 'oracion': ball(col, Vector((-.036 if s == 'L' else .036, yw, -f['wr' + s][1] + .05)), .07, PIEL, (.6, .7, 1.35))
+        else: ball(col, P('wr' + s, y) + d * .07, .07, PIEL, (.95, .7, 1.1))
     # cabeza
     h = hip + up * (sho - hip).length + up * .36
     limb(col, sho, h - up * .12, .072, .065, PIEL)

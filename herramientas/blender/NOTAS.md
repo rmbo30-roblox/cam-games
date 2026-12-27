@@ -5,7 +5,7 @@
 - `muestra.png`: Montaña, Guerrero II y Árbol.
 
 ## Pendiente
-- Aprobar el estilo; luego las 7 posturas y reemplazar la figura de palitos en `yoga.html`.
+- Hecho: 7 posturas en `assets/yoga_*.png`, usadas por `yoga.html`. Para regenerarlas, ejecutar el script y copiar los PNG a `assets/`.
 - Reutilizar en Fitness, Simón, Baile y Muro.
 - Sin resolver: en algunos juegos se perdió la detección de cabeza (falta saber cuáles).
 - Sin resolver: con 3 personas no detecta bien.

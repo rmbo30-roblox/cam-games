@@ -1,4 +1,4 @@
-// version: c215dfab4c
+// version: c3a59c9de2
 // Service worker: guarda todo el juego (incluido MediaPipe y el modelo) para jugar sin internet.
 const BASE = 'camgames-';
 self.addEventListener('install', e => {
