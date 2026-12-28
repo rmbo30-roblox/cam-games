@@ -159,8 +159,8 @@ const E = createEngine({
       for (let i = 0; i < E.N; i++) if (E.usingCam) { const col = qs[i] >= 0.7 ? '#69db7c' : COLORS[i]; E.drawSkeleton(c, i, 5); if (qs[i] >= 0.7) { c.save(); c.globalAlpha = 0.5; E.drawSkeleton(c, i, 9); c.restore(); } }
       // panel con el dibujo objetivo
       c.fillStyle = '#120a2acc'; c.beginPath(); c.roundRect(24, 84, 330, 430, 18); c.fill();
-      const pic = IMG['yoga_' + P.id], k = 0.63;      // la cadera queda centrada en el panel
-      if (pic) c.drawImage(pic, 189 - 320 * k, 97, 640 * k, 640 * k);
+      const pic = IMG['yoga_' + P.id], k = 0.73;      // la cadera queda centrada en el panel
+      if (pic) c.drawImage(pic, 189 - 320 * k, 52, 640 * k, 640 * k);
       else drawFig(c, P.fig, 189, 322, 120, '#ffe9a8', 10);
       E.bigText('Postura ' + (idx + 1) + '/' + COUNT, 189, 118, 22, '#fff');
       // textos
